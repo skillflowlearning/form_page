@@ -23,7 +23,6 @@ export default function StudentSignup() {
   const [loading, setLoading] = useState(false)
   const [googleLoading, setGoogleLoading] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [resendCooldown, setResendCooldown] = useState(0)
 
   // Mouse parallax for astronaut
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 })
@@ -610,10 +609,10 @@ export default function StudentSignup() {
                 <button
                   type="button"
                   onClick={() => handleSendOtp()}
-                  disabled={loading || resendCooldown > 0}
+                  disabled={loading}
                   className="text-blue-400 hover:text-blue-300 disabled:text-neutral-500 transition-colors cursor-pointer"
                 >
-                  {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend OTP'}
+                  Resend OTP
                 </button>
               </div>
 
