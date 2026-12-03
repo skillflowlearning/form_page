@@ -82,6 +82,12 @@ export default function StudentDashboard() {
   const [profile, setProfile] = useState<any>(null)
   const [loading, setLoading] = useState(true)
   const [showWelcome, setShowWelcome] = useState(false)
+  const [needsProfileCompletion, setNeedsProfileCompletion] = useState(false)
+  const [onboardingName, setOnboardingName] = useState('')
+  const [onboardingAge, setOnboardingAge] = useState('')
+  const [onboardingCollege, setOnboardingCollege] = useState('')
+  const [onboardingError, setOnboardingError] = useState('')
+  const [savingOnboarding, setSavingOnboarding] = useState(false)
 
   // Weekly Leaderboard
   const [leaderboard, setLeaderboard] = useState<{
@@ -170,8 +176,15 @@ export default function StudentDashboard() {
         return
       }
 
-      const currentProf = prof || { id: user.id, email: user.email, name: 'Student', role: 'student', total_score: 0 }
+      const currentProf = prof || { id: user.id, email: user.email, name: '', role: 'student', total_score: 0 }
       setProfile(currentProf)
+
+      if (!prof || !prof.name?.trim() || !prof.age || !prof.college?.trim()) {
+        setOnboardingName(prof?.name?.trim() && prof.name.trim() !== 'Student' ? prof.name.trim() : '')
+        setOnboardingAge(prof?.age ? String(prof.age) : '')
+        setOnboardingCollege(prof?.college?.trim() || '')
+        setNeedsProfileCompletion(true)
+      }
 
       // Check both database AND local storage so it NEVER repeats for this user
       const localSeen = localStorage.getItem(`has_seen_welcome_${user.id}`) === 'true'
@@ -533,11 +546,143 @@ export default function StudentDashboard() {
     navigate('/student/login')
   }
 
+  const handleSaveOnboarding = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!profile) return
+    const trimmedName = onboardingName.trim()
+    const parsedAge = Number(onboardingAge)
+    const trimmedCollege = onboardingCollege.trim()
+
+    if (!trimmedName) {
+      setOnboardingError('Please enter your name.')
+      return
+    }
+    if (!Number.isInteger(parsedAge) || parsedAge < 10 || parsedAge > 100) {
+      setOnboardingError('Please enter a valid age (10 - 100).')
+      return
+    }
+    if (!trimmedCollege) {
+      setOnboardingError('Please enter your college name.')
+      return
+    }
+
+    setOnboardingError('')
+    setSavingOnboarding(true)
+    try {
+      const { error: upsertErr } = await supabase.from('profiles').upsert(
+        {
+          id: profile.id,
+          email: profile.email,
+          name: trimmedName,
+          age: parsedAge,
+          college: trimmedCollege,
+          role: profile.role || 'student',
+        },
+        { onConflict: 'id' }
+      )
+      if (upsertErr) throw upsertErr
+
+      await supabase.auth.updateUser({
+        data: {
+          name: trimmedName,
+          full_name: trimmedName,
+          age: parsedAge,
+          college: trimmedCollege,
+        },
+      })
+
+      setProfile((prev: any) => ({
+        ...prev,
+        name: trimmedName,
+        age: parsedAge,
+        college: trimmedCollege,
+      }))
+      setNeedsProfileCompletion(false)
+    } catch (err: any) {
+      setOnboardingError(err?.message || 'Failed to save your details. Please try again.')
+    } finally {
+      setSavingOnboarding(false)
+    }
+  }
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#03060f] text-white flex flex-col items-center justify-center gap-3">
         <Loader2 className="w-8 h-8 text-indigo-500 animate-spin" />
         <p className="text-xs text-neutral-400 font-mono">Loading Cosmic Dashboard...</p>
+      </div>
+    )
+  }
+
+  if (needsProfileCompletion) {
+    return (
+      <div className="min-h-screen bg-white text-[#0A0A0A] flex flex-col items-center justify-center p-4 font-sans">
+        <div className="w-full max-w-md rounded-3xl p-6 sm:p-8 bg-[#439775]/20 flex flex-col gap-5">
+          <div className="flex flex-col items-start gap-2">
+            <span className="-rotate-2 px-4 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold inline-flex items-center gap-1.5">
+              <User className="w-3.5 h-3.5 text-[#36D399]" />
+              Complete Profile
+            </span>
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#0A0A0A] mt-1">
+              Tell us about yourself
+            </h1>
+            <p className="text-xs sm:text-sm text-[#222222]/70 font-medium">
+              Enter your name, age, and college. Your name will be displayed on your dashboard and leaderboard.
+            </p>
+          </div>
+
+          {onboardingError && (
+            <div className="p-3 rounded-xl bg-[#FF0F67]/15 text-[#FF0F67] text-xs font-semibold">
+              {onboardingError}
+            </div>
+          )}
+
+          <form onSubmit={handleSaveOnboarding} className="flex flex-col gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">Full Name</label>
+              <input
+                type="text"
+                value={onboardingName}
+                onChange={e => setOnboardingName(e.target.value)}
+                placeholder="Enter your full name"
+                required
+                autoFocus
+                className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] font-medium"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">Age</label>
+              <input
+                type="number"
+                min={10}
+                max={100}
+                value={onboardingAge}
+                onChange={e => setOnboardingAge(e.target.value)}
+                placeholder="Enter your age"
+                required
+                className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] font-medium"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">College</label>
+              <input
+                type="text"
+                value={onboardingCollege}
+                onChange={e => setOnboardingCollege(e.target.value)}
+                placeholder="Enter your college name"
+                required
+                className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] font-medium"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={savingOnboarding || !onboardingName.trim() || !onboardingAge.trim() || !onboardingCollege.trim()}
+              className="w-full py-3.5 mt-1 rounded-full font-semibold text-sm bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer disabled:opacity-40 transition-colors"
+            >
+              {savingOnboarding ? 'Saving...' : 'Continue to Dashboard'}
+            </button>
+          </form>
+        </div>
       </div>
     )
   }
@@ -1101,6 +1246,18 @@ export default function StudentDashboard() {
                     <Mail className="w-4 h-4 text-[#454ADE]" />
                     <span>{profile?.email}</span>
                   </div>
+                  {profile?.age && (
+                    <div className="flex items-center gap-2.5">
+                      <User className="w-4 h-4 text-[#454ADE]" />
+                      <span>Age: {profile.age}</span>
+                    </div>
+                  )}
+                  {profile?.college && (
+                    <div className="flex items-center gap-2.5">
+                      <Sparkles className="w-4 h-4 text-[#439775]" />
+                      <span>College: {profile.college}</span>
+                    </div>
+                  )}
                   <div className="flex items-center gap-2.5">
                     <Shield className="w-4 h-4 text-[#439775]" />
                     <span>Verified Student Account</span>

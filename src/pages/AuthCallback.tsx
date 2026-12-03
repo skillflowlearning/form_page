@@ -6,10 +6,12 @@ import { Loader2, User } from 'lucide-react'
 export default function AuthCallback() {
   const navigate = useNavigate()
   const [error, setError] = useState<string>('')
-  const [needsName, setNeedsName] = useState(false)
+  const [needsProfile, setNeedsProfile] = useState(false)
   const [pendingUser, setPendingUser] = useState<{ id: string; email: string; role: string } | null>(null)
   const [nameInput, setNameInput] = useState('')
-  const [savingName, setSavingName] = useState(false)
+  const [ageInput, setAgeInput] = useState('')
+  const [collegeInput, setCollegeInput] = useState('')
+  const [savingProfile, setSavingProfile] = useState(false)
 
   useEffect(() => {
     let isMounted = true
@@ -18,14 +20,12 @@ export default function AuthCallback() {
       try {
         const userId = sessionUser.id
         const userEmail = sessionUser.email || ''
-        const metadata = sessionUser.user_metadata || {}
-        const suggestedName = metadata.full_name || metadata.name || ''
         const defaultRole = userEmail === 'support@skillflowlearn.com' ? 'admin' : 'student'
 
-        // 1. Fetch profile to check existing role & name
+        // 1. Fetch profile to check existing role, name, age & college
         const { data: profile, error: profileErr } = await supabase
           .from('profiles')
-          .select('id, role, name')
+          .select('id, role, name, age, college')
           .eq('id', userId)
           .maybeSingle()
 
@@ -35,18 +35,24 @@ export default function AuthCallback() {
 
         const resolvedRole = profile?.role || defaultRole
 
-        // 2. If new Google user or name is missing, ask for their name before entering dashboard
-        if (!profile || !profile.name || !profile.name.trim()) {
+        // 2. If new student (including Google login) or profile fields are missing, ask for Name, Age & College
+        const isMissingStudentDetails =
+          resolvedRole !== 'admin' &&
+          (!profile || !profile.name?.trim() || !profile.age || !profile.college?.trim())
+
+        if (isMissingStudentDetails) {
           if (!isMounted) return
           setPendingUser({ id: userId, email: userEmail, role: resolvedRole })
-          setNameInput(suggestedName)
-          setNeedsName(true)
+          setNameInput(profile?.name?.trim() || '')
+          setAgeInput(profile?.age ? String(profile.age) : '')
+          setCollegeInput(profile?.college?.trim() || '')
+          setNeedsProfile(true)
           return
         }
 
         if (!isMounted) return
 
-        // 3. Returning user with name already saved -> direct redirect
+        // 3. Returning user with complete profile -> direct redirect
         if (resolvedRole === 'admin') {
           navigate('/admin/dashboard', { replace: true })
         } else {
@@ -109,23 +115,36 @@ export default function AuthCallback() {
     }
   }, [navigate])
 
-  const handleSaveName = async (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!pendingUser) return
-    const trimmed = nameInput.trim()
-    if (!trimmed) {
+    const trimmedName = nameInput.trim()
+    const parsedAge = Number(ageInput)
+    const trimmedCollege = collegeInput.trim()
+
+    if (!trimmedName) {
       setError('Please enter your name to continue.')
+      return
+    }
+    if (!Number.isInteger(parsedAge) || parsedAge < 10 || parsedAge > 100) {
+      setError('Please enter a valid age (10 - 100).')
+      return
+    }
+    if (!trimmedCollege) {
+      setError('Please enter your college name to continue.')
       return
     }
 
     setError('')
-    setSavingName(true)
+    setSavingProfile(true)
     try {
       const { error: upsertErr } = await supabase.from('profiles').upsert(
         {
           id: pendingUser.id,
           email: pendingUser.email,
-          name: trimmed,
+          name: trimmedName,
+          age: parsedAge,
+          college: trimmedCollege,
           role: pendingUser.role,
         },
         { onConflict: 'id' }
@@ -133,7 +152,12 @@ export default function AuthCallback() {
       if (upsertErr) throw upsertErr
 
       await supabase.auth.updateUser({
-        data: { name: trimmed, full_name: trimmed },
+        data: {
+          name: trimmedName,
+          full_name: trimmedName,
+          age: parsedAge,
+          college: trimmedCollege,
+        },
       })
 
       if (pendingUser.role === 'admin') {
@@ -142,12 +166,12 @@ export default function AuthCallback() {
         navigate('/student/dashboard', { replace: true })
       }
     } catch (err: any) {
-      setSavingName(false)
-      setError(err?.message || 'Failed to save your name. Please try again.')
+      setSavingProfile(false)
+      setError(err?.message || 'Failed to save your details. Please try again.')
     }
   }
 
-  if (needsName) {
+  if (needsProfile) {
     return (
       <div className="min-h-screen bg-white text-[#0A0A0A] flex flex-col items-center justify-center p-4 font-sans">
         <div className="w-full max-w-md rounded-3xl p-6 sm:p-8 bg-[#439775]/20 flex flex-col gap-5">
@@ -157,10 +181,10 @@ export default function AuthCallback() {
               Complete Profile
             </span>
             <h1 className="text-2xl sm:text-3xl font-bold text-[#0A0A0A] mt-1">
-              What&apos;s your name?
+              Tell us about yourself
             </h1>
             <p className="text-xs sm:text-sm text-[#222222]/70 font-medium">
-              This name will be displayed on your dashboard and the student leaderboard.
+              Enter your name, age, and college. Your name will be displayed on your dashboard and leaderboard.
             </p>
           </div>
 
@@ -170,22 +194,49 @@ export default function AuthCallback() {
             </div>
           )}
 
-          <form onSubmit={handleSaveName} className="flex flex-col gap-3">
-            <input
-              type="text"
-              value={nameInput}
-              onChange={e => setNameInput(e.target.value)}
-              placeholder="Enter your full name"
-              required
-              autoFocus
-              className="w-full bg-white rounded-xl px-4 py-3.5 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] font-medium"
-            />
+          <form onSubmit={handleSaveProfile} className="flex flex-col gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">Full Name</label>
+              <input
+                type="text"
+                value={nameInput}
+                onChange={e => setNameInput(e.target.value)}
+                placeholder="Enter your full name"
+                required
+                autoFocus
+                className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] font-medium"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">Age</label>
+              <input
+                type="number"
+                min={10}
+                max={100}
+                value={ageInput}
+                onChange={e => setAgeInput(e.target.value)}
+                placeholder="Enter your age"
+                required
+                className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] font-medium"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">College</label>
+              <input
+                type="text"
+                value={collegeInput}
+                onChange={e => setCollegeInput(e.target.value)}
+                placeholder="Enter your college name"
+                required
+                className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] font-medium"
+              />
+            </div>
             <button
               type="submit"
-              disabled={savingName || !nameInput.trim()}
-              className="w-full py-3.5 rounded-full font-semibold text-sm bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer disabled:opacity-40 transition-colors"
+              disabled={savingProfile || !nameInput.trim() || !ageInput.trim() || !collegeInput.trim()}
+              className="w-full py-3.5 mt-1 rounded-full font-semibold text-sm bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer disabled:opacity-40 transition-colors"
             >
-              {savingName ? 'Saving...' : 'Continue to Dashboard'}
+              {savingProfile ? 'Saving...' : 'Continue to Dashboard'}
             </button>
           </form>
         </div>
