@@ -1,5 +1,6 @@
--- 1. Add age and college columns to public.profiles
+-- 1. Add phone, age, and college columns to public.profiles
 ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS phone text,
   ADD COLUMN IF NOT EXISTS age integer,
   ADD COLUMN IF NOT EXISTS college text;
 

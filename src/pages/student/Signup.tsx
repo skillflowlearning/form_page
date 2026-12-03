@@ -58,6 +58,7 @@ export default function StudentSignup() {
     try {
       const cleanEmail = form.email.trim()
       const cleanName = form.name.trim()
+      const cleanPhone = form.phone.trim()
 
       const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
         email: cleanEmail,
@@ -67,7 +68,7 @@ export default function StudentSignup() {
           data: {
             name: cleanName,
             full_name: cleanName,
-            phone: form.phone.trim(),
+            phone: cleanPhone,
             role: 'student',
           },
         },
@@ -86,6 +87,7 @@ export default function StudentSignup() {
             id: signUpData.user.id,
             email: cleanEmail,
             name: cleanName,
+            phone: cleanPhone,
             role: 'student',
           },
           { onConflict: 'id' }
@@ -107,6 +109,7 @@ export default function StudentSignup() {
             id: signInData.user.id,
             email: cleanEmail,
             name: cleanName,
+            phone: cleanPhone,
             role: 'student',
           },
           { onConflict: 'id' }
@@ -135,6 +138,7 @@ export default function StudentSignup() {
     try {
       const cleanEmail = form.email.trim()
       const cleanName = form.name.trim()
+      const cleanPhone = form.phone.trim()
 
       const { data: verifyData, error: verifyError } = await supabase.auth.verifyOtp({
         email: cleanEmail,
@@ -154,6 +158,7 @@ export default function StudentSignup() {
             id: verifyData.user.id,
             email: cleanEmail,
             name: cleanName,
+            phone: cleanPhone,
             role: 'student',
           },
           { onConflict: 'id' }

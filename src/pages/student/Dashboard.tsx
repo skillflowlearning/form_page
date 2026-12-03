@@ -15,7 +15,7 @@ import {
 import { 
   Home, Zap, MessageSquare, Trophy, 
   CheckCircle2, XCircle, Loader2, Sparkles, LogOut, 
-  Mail, Shield, ChevronRight, Lock, User, Clock, AlertCircle
+  Mail, Shield, ChevronRight, Lock, User, Clock, AlertCircle, Phone
 } from 'lucide-react'
 import BottomNavBar, { type NavItem } from '@/components/ui/bottom-nav-bar'
 import { AlertCard } from '@/components/ui/card-8'
@@ -176,7 +176,9 @@ export default function StudentDashboard() {
         return
       }
 
-      const currentProf = prof || { id: user.id, email: user.email, name: '', role: 'student', total_score: 0 }
+      const currentProf = prof
+        ? { ...prof, phone: prof.phone || user.user_metadata?.phone || '' }
+        : { id: user.id, email: user.email, name: '', phone: user.user_metadata?.phone || '', role: 'student', total_score: 0 }
       setProfile(currentProf)
 
       if (!prof || !prof.name?.trim() || !prof.age || !prof.college?.trim()) {
@@ -576,6 +578,7 @@ export default function StudentDashboard() {
           name: trimmedName,
           age: parsedAge,
           college: trimmedCollege,
+          ...(profile.phone ? { phone: profile.phone } : {}),
           role: profile.role || 'student',
         },
         { onConflict: 'id' }
@@ -1246,6 +1249,12 @@ export default function StudentDashboard() {
                     <Mail className="w-4 h-4 text-[#454ADE]" />
                     <span>{profile?.email}</span>
                   </div>
+                  {profile?.phone && (
+                    <div className="flex items-center gap-2.5">
+                      <Phone className="w-4 h-4 text-[#439775]" />
+                      <span>{profile.phone}</span>
+                    </div>
+                  )}
                   {profile?.age && (
                     <div className="flex items-center gap-2.5">
                       <User className="w-4 h-4 text-[#454ADE]" />
