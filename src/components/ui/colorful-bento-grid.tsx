@@ -110,7 +110,9 @@ export const ColorfulBentoGrid = ({
               +{totalScore} Total Points
             </p>
             <p className="text-xs sm:text-base whitespace-nowrap font-medium">
-              Rank #{myRank ?? "--"} Globally
+              {(playedCount > 0 || totalScore > 0) && myRank !== null
+                ? `Rank #${myRank} Globally`
+                : "Start Quiz to Rank"}
             </p>
             <p className="text-xs sm:text-base whitespace-nowrap font-medium">
               {playedCount} Quizzes Played
@@ -194,7 +196,13 @@ export const ColorfulBentoGrid = ({
         </div>
 
         {/* Card 3 (Butter Yellow): Your Rank */}
-        <div className="overflow-hidden md:hover:scale-105 hover:shadow-[-6px_6px_32px_8px_rgba(192,192,192,0.25)] hover:-rotate-3 transition-all duration-200 ease-in-out relative bg-[#FFF07C]/25 min-h-[210px] sm:h-[330px] rounded-xl flex flex-col items-center justify-between px-5 py-5 sm:py-6 gap-4">
+        <div
+          onClick={(playedCount > 0 || totalScore > 0) && myRank !== null ? undefined : onOpenQuizzes}
+          className={cn(
+            "overflow-hidden md:hover:scale-105 hover:shadow-[-6px_6px_32px_8px_rgba(192,192,192,0.25)] hover:-rotate-3 transition-all duration-200 ease-in-out relative bg-[#FFF07C]/25 min-h-[210px] sm:h-[330px] rounded-xl flex flex-col items-center justify-between px-5 py-5 sm:py-6 gap-4",
+            !((playedCount > 0 || totalScore > 0) && myRank !== null) && "cursor-pointer"
+          )}
+        >
           <div className="flex flex-col items-center justify-center gap-1">
             <p className="-rotate-3 mb-1 text-xs sm:text-sm font-medium text-[#0A0A0A]">
               Global Standing
@@ -207,10 +215,12 @@ export const ColorfulBentoGrid = ({
 
           <div className="w-full bg-white/75 rounded-2xl p-4 sm:p-5 flex flex-col items-center justify-center gap-1">
             <span className="text-4xl sm:text-5xl font-bold text-[#0A0A0A]">
-              #{myRank ?? "--"}
+              {(playedCount > 0 || totalScore > 0) && myRank !== null ? `#${myRank}` : "Start"}
             </span>
-            <span className="text-xs font-medium text-[#222222]/60">
-              Score: {totalScore} pts
+            <span className="text-xs font-medium text-[#222222]/60 text-center">
+              {(playedCount > 0 || totalScore > 0) && myRank !== null
+                ? `Score: ${totalScore} pts`
+                : "Play your first quiz to get ranked"}
             </span>
           </div>
         </div>

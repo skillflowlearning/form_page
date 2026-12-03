@@ -39,7 +39,7 @@ export default function StudentSignup() {
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm({ ...form, [e.target.name]: e.target.value })
 
-  // Send OTP
+  // Create account directly via Supabase Auth (works on Vercel without /api/auth/send-otp)
   const handleSendOtp = async (e?: React.FormEvent) => {
     if (e) e.preventDefault()
     setError('')
@@ -57,63 +57,18 @@ export default function StudentSignup() {
     setLoading(true)
 
     try {
-      const res = await fetch('/api/auth/send-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: form.email, purpose: 'signup' }),
-      })
+      const cleanEmail = form.email.trim()
+      const cleanName = form.name.trim()
 
-      const data = await res.json()
-      setLoading(false)
-
-      if (!res.ok || !data.success) {
-        setError(data.error || 'Failed to send verification OTP.')
-        if (data.cooldownSeconds) setResendCooldown(data.cooldownSeconds)
-        return
-      }
-
-      if (data.devOtp) {
-        setDevOtp(data.devOtp)
-      } else {
-        setDevOtp(null)
-      }
-
-      setStep('otp')
-    } catch (err: any) {
-      setLoading(false)
-      setError(err?.message || 'Network error while sending OTP.')
-    }
-  }
-
-  // Verify OTP & register in Supabase
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setError('')
-    setLoading(true)
-
-    try {
-      const verifyRes = await fetch('/api/auth/verify-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: form.email, otp: otp.trim(), purpose: 'signup' }),
-      })
-
-      const verifyData = await verifyRes.json()
-
-      if (!verifyRes.ok || !verifyData.success) {
-        setLoading(false)
-        setError(verifyData.error || 'Invalid OTP code.')
-        return
-      }
-
-      // Supabase user registration
       const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
-        email: form.email,
+        email: cleanEmail,
         password: form.password,
         options: {
+          emailRedirectTo: `${window.location.origin}/auth/callback`,
           data: {
-            name: form.name,
-            phone: form.phone,
+            name: cleanName,
+            full_name: cleanName,
+            phone: form.phone.trim(),
             role: 'student',
           },
         },
@@ -125,12 +80,85 @@ export default function StudentSignup() {
         return
       }
 
-      // Ensure active session
-      if (!signUpData.session) {
-        await supabase.auth.signInWithPassword({
-          email: form.email,
-          password: form.password,
-        })
+      // If Supabase returned an active session, upsert profile and enter dashboard
+      if (signUpData.session && signUpData.user) {
+        await supabase.from('profiles').upsert(
+          {
+            id: signUpData.user.id,
+            email: cleanEmail,
+            name: cleanName,
+            role: 'student',
+          },
+          { onConflict: 'id' }
+        )
+        setLoading(false)
+        navigate('/student/dashboard')
+        return
+      }
+
+      // Try signing in immediately (in case email confirmation is disabled)
+      const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password: form.password,
+      })
+
+      if (!signInError && signInData.session && signInData.user) {
+        await supabase.from('profiles').upsert(
+          {
+            id: signInData.user.id,
+            email: cleanEmail,
+            name: cleanName,
+            role: 'student',
+          },
+          { onConflict: 'id' }
+        )
+        setLoading(false)
+        navigate('/student/dashboard')
+        return
+      }
+
+      // Otherwise email confirmation is enabled in Supabase: move to OTP / confirmation step
+      setDevOtp(null)
+      setLoading(false)
+      setStep('otp')
+    } catch (err: any) {
+      setLoading(false)
+      setError(err?.message || 'Signup failed. Please try again.')
+    }
+  }
+
+  // Verify OTP via Supabase Auth when email confirmation is enabled
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError('')
+    setLoading(true)
+
+    try {
+      const cleanEmail = form.email.trim()
+      const cleanName = form.name.trim()
+
+      const { data: verifyData, error: verifyError } = await supabase.auth.verifyOtp({
+        email: cleanEmail,
+        token: otp.trim(),
+        type: 'signup',
+      })
+
+      if (verifyError) {
+        setLoading(false)
+        setError(verifyError.message || 'Invalid verification code.')
+        return
+      }
+
+      if (verifyData.user) {
+        await supabase.from('profiles').upsert(
+          {
+            id: verifyData.user.id,
+            email: cleanEmail,
+            name: cleanName,
+            role: 'student',
+          },
+          { onConflict: 'id' }
+        )
       }
 
       setLoading(false)
@@ -297,8 +325,8 @@ export default function StudentSignup() {
           </h1>
           <p className="text-xs sm:text-sm text-neutral-400 mb-6 text-center">
             {step === 'signup'
-              ? 'Enter your details to receive an OTP verification code'
-              : `Enter the 6-digit code sent to ${form.email}`}
+              ? 'Create your SkillFlow student account'
+              : `Enter the verification code sent to ${form.email}`}
           </p>
 
           {/* Error Message */}
@@ -443,10 +471,10 @@ export default function StudentSignup() {
                 {loading ? (
                   <div className="flex items-center gap-2">
                     <Loader2 className="w-4 h-4 animate-spin text-white" />
-                    <span>Sending OTP...</span>
+                    <span>Creating Account...</span>
                   </div>
                 ) : (
-                  <span>Send Verification Code</span>
+                  <span>Create Account</span>
                 )}
               </motion.button>
 
