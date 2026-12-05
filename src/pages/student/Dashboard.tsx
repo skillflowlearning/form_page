@@ -20,6 +20,16 @@ import {
 import BottomNavBar, { type NavItem } from '@/components/ui/bottom-nav-bar'
 import { AlertCard } from '@/components/ui/card-8'
 import { ColorfulBentoGrid } from '@/components/ui/colorful-bento-grid'
+import { CommunityMessageCard } from '@/components/CommunityMessageCard'
+import {
+  fetchCommunityReactions,
+  toggleCommunityReaction,
+  applyOptimisticReaction,
+  getCommunityLastSeen,
+  setCommunityLastSeen,
+  getUnreadCommunityMessages,
+  type ReactionsByMessage,
+} from '@/lib/community'
 
 type TabId = 'home' | 'quiz' | 'community' | 'rewards' | 'settings'
 
@@ -118,6 +128,11 @@ export default function StudentDashboard() {
 
   // Community
   const [communityMessages, setCommunityMessages] = useState<CommunityMsg[]>([])
+  const [reactionsMap, setReactionsMap] = useState<ReactionsByMessage>({})
+  const [unreadCount, setUnreadCount] = useState(0)
+  const [newlyOpenedMsgIds, setNewlyOpenedMsgIds] = useState<Set<string>>(new Set())
+  const [liveCommunityToast, setLiveCommunityToast] = useState<number>(0)
+  const prevLatestMsgIdRef = useRef<string | null>(null)
 
   // Settings
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false)
@@ -126,7 +141,7 @@ export default function StudentDashboard() {
   const navItems: (NavItem & { tabId: TabId })[] = [
     { label: 'Home', icon: Home, tabId: 'home' },
     { label: 'Quiz', icon: Zap, tabId: 'quiz' },
-    { label: 'Community', icon: MessageSquare, tabId: 'community' },
+    { label: 'Community', icon: MessageSquare, tabId: 'community', badge: unreadCount },
     { label: 'Rewards', icon: Trophy, tabId: 'rewards' },
     { label: 'Profile', icon: User, tabId: 'settings' },
   ]
@@ -225,7 +240,20 @@ export default function StudentDashboard() {
 
       if (schedRes) setScheduleStatus(schedRes)
       setQuizzes(mapQuizList(qzRes.data, attemptsRes.data, user.id))
-      setCommunityMessages(msgsRes.data || [])
+      const initialMsgs = msgsRes.data || []
+      setCommunityMessages(initialMsgs)
+
+      if (initialMsgs.length > 0) {
+        prevLatestMsgIdRef.current = initialMsgs[0].id
+        const lastSeen = getCommunityLastSeen(user.id)
+        const unread = getUnreadCommunityMessages(initialMsgs, lastSeen)
+        setUnreadCount(unread.length)
+        const reactRes = await fetchCommunityReactions(
+          initialMsgs.map(m => m.id),
+          user.id
+        )
+        setReactionsMap(reactRes.map)
+      }
       setLoading(false)
     }
 
@@ -262,6 +290,52 @@ export default function StudentDashboard() {
     setQuizzes(mapQuizList(qzList, attempts, studentId))
   }, [mapQuizList])
 
+  const refreshCommunity = useCallback(async (studentId: string, activeTab: TabId) => {
+    const { data: msgs } = await supabase
+      .from('community_messages')
+      .select('id, message, created_at')
+      .order('created_at', { ascending: false })
+      .limit(20)
+
+    const list = msgs || []
+    setCommunityMessages(list)
+
+    if (list.length > 0) {
+      const latest = list[0]
+      const reactRes = await fetchCommunityReactions(
+        list.map(m => m.id),
+        studentId
+      )
+      setReactionsMap(reactRes.map)
+
+      if (activeTab === 'community') {
+        setCommunityLastSeen(studentId, latest.created_at)
+        setUnreadCount(0)
+      } else {
+        const lastSeen = getCommunityLastSeen(studentId)
+        const unread = getUnreadCommunityMessages(list, lastSeen)
+        setUnreadCount(unread.length)
+
+        if (prevLatestMsgIdRef.current && prevLatestMsgIdRef.current !== latest.id && unread.length > 0) {
+          setLiveCommunityToast(unread.length)
+          setTimeout(() => setLiveCommunityToast(0), 5000)
+        }
+      }
+      prevLatestMsgIdRef.current = latest.id
+    } else {
+      setUnreadCount(0)
+    }
+  }, [])
+
+  const handleToggleReaction = useCallback(
+    async (messageId: string, emoji: string, currentlyReacted: boolean) => {
+      if (!profile?.id) return
+      setReactionsMap(prev => applyOptimisticReaction(prev, messageId, emoji, currentlyReacted))
+      await toggleCommunityReaction(messageId, profile.id, emoji, currentlyReacted)
+    },
+    [profile?.id]
+  )
+
   // Refresh quizzes/schedule or leaderboard when switching tabs, plus 30s poll for quiz window
   useEffect(() => {
     if (!profile?.id) return
@@ -276,7 +350,27 @@ export default function StudentDashboard() {
     }
   }, [currentTab, quizScreen, profile?.id, refreshQuizzes, refreshLeaderboard])
 
-  // Real-time subscriptions for quizzes and profile score updates
+  // Clear IG unread badge when opening Community tab & mark newly arrived messages
+  useEffect(() => {
+    if (!profile?.id) return
+    if (currentTab === 'community') {
+      setLiveCommunityToast(0)
+      const lastSeen = getCommunityLastSeen(profile.id)
+      const unread = getUnreadCommunityMessages(communityMessages, lastSeen)
+      if (unread.length > 0) {
+        setNewlyOpenedMsgIds(new Set(unread.map(m => m.id)))
+      }
+      if (communityMessages.length > 0) {
+        setCommunityLastSeen(profile.id, communityMessages[0].created_at)
+      }
+      setUnreadCount(0)
+      refreshCommunity(profile.id, 'community')
+    } else {
+      setNewlyOpenedMsgIds(new Set())
+    }
+  }, [currentTab, profile?.id])
+
+  // Real-time subscriptions for quizzes, profile scores, community broadcasts, and reactions
   useEffect(() => {
     if (!profile?.id) return
     const quizChannel = supabase
@@ -301,11 +395,35 @@ export default function StudentDashboard() {
       )
       .subscribe()
 
+    const communityChannel = supabase
+      .channel('community-realtime-feed')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'community_messages' },
+        () => {
+          refreshCommunity(profile.id, currentTab)
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'community_reactions' },
+        () => {
+          refreshCommunity(profile.id, currentTab)
+        }
+      )
+      .subscribe()
+
+    const pollInterval = setInterval(() => {
+      refreshCommunity(profile.id, currentTab)
+    }, 25000)
+
     return () => {
       supabase.removeChannel(quizChannel)
       supabase.removeChannel(leaderboardChannel)
+      supabase.removeChannel(communityChannel)
+      clearInterval(pollInterval)
     }
-  }, [profile?.id, refreshQuizzes, refreshLeaderboard])
+  }, [profile?.id, currentTab, refreshQuizzes, refreshLeaderboard, refreshCommunity])
 
   const handleCloseWelcome = async () => {
     setShowWelcome(false)
@@ -732,6 +850,33 @@ export default function StudentDashboard() {
         </button>
       </header>
 
+      {/* Floating Instagram-style Broadcast Notification Banner */}
+      <AnimatePresence>
+        {liveCommunityToast > 0 && currentTab !== 'community' && (
+          <motion.button
+            type="button"
+            initial={{ opacity: 0, y: -24, scale: 0.92 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -20, scale: 0.92 }}
+            whileTap={{ scale: 0.96 }}
+            onClick={() => {
+              setLiveCommunityToast(0)
+              setActiveTabIdx(2)
+            }}
+            className="fixed top-4 md:top-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-[#0A0A0A] text-white shadow-xl flex items-center gap-2.5 text-xs font-semibold cursor-pointer border border-white/10"
+          >
+            <span className="w-5 h-5 rounded-full bg-[#FF3040] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+              {liveCommunityToast > 9 ? '9+' : liveCommunityToast}
+            </span>
+            <span>
+              {liveCommunityToast === 1
+                ? '1 new broadcast message — Tap to view'
+                : `${liveCommunityToast} new broadcast messages — Tap to view`}
+            </span>
+          </motion.button>
+        )}
+      </AnimatePresence>
+
       {/* 3. Main Content: Mobile responsive, Desktop wide */}
       <main className="flex-1 w-full max-w-lg md:max-w-5xl lg:max-w-6xl mx-auto px-3 sm:px-4 md:px-8 py-4 sm:py-6 pb-24 md:pb-12">
         <AnimatePresence mode="wait">
@@ -1139,29 +1284,33 @@ export default function StudentDashboard() {
               exit={{ opacity: 0, y: -10 }}
               className="flex flex-col gap-5 max-w-3xl mx-auto"
             >
-              <div>
-                <h2 className="text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">Official Announcements</h2>
-                <p className="text-xs md:text-sm text-[#222222]/60 mt-1">Updates from SkillFlow Instructors</p>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">Official Announcements</h2>
+                  <p className="text-xs md:text-sm text-[#222222]/60 mt-1">Updates from SkillFlow Instructors — React &amp; copy shared links</p>
+                </div>
+                {communityMessages.length > 0 && (
+                  <span className="px-3 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-[11px] font-bold shrink-0">
+                    {communityMessages.length} Post{communityMessages.length === 1 ? '' : 's'}
+                  </span>
+                )}
               </div>
 
               <div className="flex flex-col gap-4">
                 {communityMessages.map((m, idx) => {
                   const bgs = ['bg-[#454ADE]/15', 'bg-[#439775]/15', 'bg-[#FFF07C]/25', 'bg-[#f0f0f0]']
                   return (
-                    <div
+                    <CommunityMessageCard
                       key={m.id}
-                      className={`rounded-xl p-5 flex flex-col gap-3 transition-all duration-200 ease-in-out hover:scale-[1.01] hover:rotate-1 hover:shadow-[-6px_6px_32px_8px_rgba(192,192,192,0.25)] ${bgs[idx % bgs.length]}`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="-rotate-2 text-[11px] font-semibold px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white uppercase tracking-wider">
-                          SkillFlow Admin
-                        </span>
-                        <span className="text-xs font-medium text-[#222222]/60">
-                          {new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </span>
-                      </div>
-                      <p className="text-sm md:text-base text-[#0A0A0A] leading-relaxed whitespace-pre-wrap font-medium">{m.message}</p>
-                    </div>
+                      id={m.id}
+                      message={m.message}
+                      createdAt={m.created_at}
+                      bgClass={bgs[idx % bgs.length]}
+                      isNew={newlyOpenedMsgIds.has(m.id)}
+                      reactions={reactionsMap[m.id] || []}
+                      canReact={Boolean(profile?.id)}
+                      onToggleReaction={handleToggleReaction}
+                    />
                   )
                 })}
                 {communityMessages.length === 0 && (

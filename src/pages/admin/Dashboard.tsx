@@ -15,6 +15,13 @@ import {
   Sparkles, ClipboardPaste, Check, RotateCcw
 } from 'lucide-react'
 import { parsePastedQuestions, type ParsedQuestion } from '@/lib/question-parser'
+import { CommunityMessageCard } from '@/components/CommunityMessageCard'
+import {
+  fetchCommunityReactions,
+  toggleCommunityReaction,
+  applyOptimisticReaction,
+  type ReactionsByMessage,
+} from '@/lib/community'
 import BottomNavBar, { type NavItem } from '@/components/ui/bottom-nav-bar'
 
 type AdminTab = 'overview' | 'quizzes' | 'broadcast' | 'users' | 'settings'
@@ -67,6 +74,7 @@ export default function AdminDashboard() {
   const [broadcastMsg, setBroadcastMsg] = useState('')
   const [broadcasting, setBroadcasting] = useState(false)
   const [recentMsgs, setRecentMsgs] = useState<any[]>([])
+  const [broadcastReactions, setBroadcastReactions] = useState<ReactionsByMessage>({})
 
   // User Management Quick Actions & All Students Bonus Points
   const [targetEmail, setTargetEmail] = useState('')
@@ -106,7 +114,7 @@ export default function AdminDashboard() {
         .eq('id', user.id)
         .maybeSingle()
 
-      setProfile(prof || { email: user.email, name: 'Admin', role: 'admin' })
+      setProfile(prof || { id: user.id, email: user.email, name: 'Admin', role: 'admin' })
 
       // Fetch Stats & Leaderboard
       const [{ count: studentCount }, { count: quizCount }, lbData, { data: msgs }] = await Promise.all([
@@ -119,7 +127,15 @@ export default function AdminDashboard() {
       setStats({ students: studentCount || 0, quizzes: quizCount || 0 })
       setLeaderboard(lbData.top3)
       setAllRanked(lbData.allRanked)
-      setRecentMsgs(msgs || [])
+      const msgsList = msgs || []
+      setRecentMsgs(msgsList)
+      if (msgsList.length > 0) {
+        const reactRes = await fetchCommunityReactions(
+          msgsList.map((m: any) => m.id),
+          user.id
+        )
+        setBroadcastReactions(reactRes.map)
+      }
 
       setLoading(false)
     }
@@ -165,13 +181,32 @@ export default function AdminDashboard() {
     }
   }
 
+  const refreshBroadcastReactions = useCallback(async (msgIds: string[], userId?: string) => {
+    if (msgIds.length === 0) return
+    const reactRes = await fetchCommunityReactions(msgIds, userId)
+    setBroadcastReactions(reactRes.map)
+  }, [])
+
+  const handleAdminToggleReaction = async (
+    messageId: string,
+    emoji: string,
+    currentlyReacted: boolean
+  ) => {
+    const userId = profile?.id
+    if (!userId) return
+    setBroadcastReactions(prev => applyOptimisticReaction(prev, messageId, emoji, currentlyReacted))
+    await toggleCommunityReaction(messageId, userId, emoji, currentlyReacted)
+  }
+
   useEffect(() => {
     if (currentTab === 'overview' && !loading) {
       refreshAdminLeaderboard()
     } else if (currentTab === 'settings' && !loading) {
       loadAllStudents()
+    } else if (currentTab === 'broadcast' && !loading && recentMsgs.length > 0) {
+      refreshBroadcastReactions(recentMsgs.map(m => m.id), profile?.id)
     }
-  }, [currentTab, loading, refreshAdminLeaderboard, loadAllStudents])
+  }, [currentTab, loading, refreshAdminLeaderboard, loadAllStudents, refreshBroadcastReactions, profile?.id])
 
   useEffect(() => {
     const channel = supabase
@@ -939,15 +974,16 @@ export default function AdminDashboard() {
               <div className="flex flex-col gap-3 mt-2">
                 <h4 className="text-xs uppercase font-bold text-[#222222]/60">Recent Broadcasts</h4>
                 {recentMsgs.map((m, idx) => (
-                  <div
+                  <CommunityMessageCard
                     key={m.id}
-                    className={`p-4 rounded-xl text-sm text-[#0A0A0A] font-medium hover:scale-[1.01] transition-all duration-200 ${
-                      idx % 2 === 0 ? 'bg-[#FFF07C]/25' : 'bg-[#f0f0f0]'
-                    }`}
-                  >
-                    <div className="text-[11px] text-[#222222]/60 mb-1">{new Date(m.created_at).toLocaleString()}</div>
-                    {m.message}
-                  </div>
+                    id={m.id}
+                    message={m.message}
+                    createdAt={m.created_at}
+                    bgClass={idx % 2 === 0 ? 'bg-[#FFF07C]/25' : 'bg-[#f0f0f0]'}
+                    reactions={broadcastReactions[m.id] || []}
+                    canReact={Boolean(profile?.id)}
+                    onToggleReaction={handleAdminToggleReaction}
+                  />
                 ))}
               </div>
             </motion.div>

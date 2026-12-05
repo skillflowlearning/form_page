@@ -1,6 +1,6 @@
 "use client";
 
-import { motion } from "framer-motion";
+import { motion, AnimatePresence } from "framer-motion";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -8,6 +8,7 @@ export type NavItem = {
   label: string;
   icon: LucideIcon;
   id?: string;
+  badge?: number;
 };
 
 const MOBILE_LABEL_WIDTH = 76;
@@ -59,12 +60,31 @@ export function BottomNavBar({
             aria-label={item.label}
             type="button"
           >
-            <Icon
-              size={18}
-              strokeWidth={2}
-              aria-hidden
-              className="transition-colors duration-200 shrink-0"
-            />
+            <span className="relative inline-flex shrink-0">
+              <Icon
+                size={18}
+                strokeWidth={2}
+                aria-hidden
+                className="transition-colors duration-200 shrink-0"
+              />
+              <AnimatePresence>
+                {item.badge !== undefined && item.badge > 0 && (
+                  <motion.span
+                    key="nav-badge"
+                    initial={{ scale: 0, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    exit={{ scale: 0, opacity: 0 }}
+                    transition={{ type: "spring", stiffness: 500, damping: 24 }}
+                    className={cn(
+                      "absolute -top-2 -right-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#FF3040] text-white text-[10px] font-bold leading-none flex items-center justify-center shadow-sm tabular-nums",
+                      isActive ? "ring-2 ring-[#0A0A0A]" : "ring-2 ring-white",
+                    )}
+                  >
+                    {item.badge > 9 ? "9+" : item.badge}
+                  </motion.span>
+                )}
+              </AnimatePresence>
+            </span>
 
             <motion.div
               initial={false}
