@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Copy, Check, ExternalLink, Link2, SmilePlus } from 'lucide-react'
+import { Copy, Check, Link2, SmilePlus } from 'lucide-react'
 import {
   REACTION_EMOJIS,
   parseMessageSegments,
@@ -49,37 +49,49 @@ export function CommunityMessageCard({
   canReact = true,
   onToggleReaction,
 }: CommunityMessageCardProps) {
-  const [copiedHref, setCopiedHref] = useState<string | null>(null)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [copiedLinks, setCopiedLinks] = useState(false)
   const [burstByEmoji, setBurstByEmoji] = useState<Record<string, BurstParticle[]>>({})
   const [poppingEmoji, setPoppingEmoji] = useState<string | null>(null)
+  const pickerWrapRef = useRef<HTMLDivElement | null>(null)
 
   const segments = parseMessageSegments(message)
   const links = extractUrlsFromText(message)
 
+  useEffect(() => {
+    if (!pickerOpen) return
+    const onDocPointerDown = (e: MouseEvent) => {
+      if (pickerWrapRef.current && !pickerWrapRef.current.contains(e.target as Node)) {
+        setPickerOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDocPointerDown)
+    return () => document.removeEventListener('mousedown', onDocPointerDown)
+  }, [pickerOpen])
+
   const reactionMap = new Map<string, EmojiCount>(
     reactions.map(r => [r.emoji, r])
   )
-  const extraEmojis = reactions
-    .filter(r => !(REACTION_EMOJIS as readonly string[]).includes(r.emoji))
-    .map(r => r.emoji)
-  const displayEmojis = [...REACTION_EMOJIS, ...extraEmojis]
+  const visibleCountPills = reactions.filter(r => r.count > 0)
+  const totalReactions = visibleCountPills.reduce((sum, r) => sum + r.count, 0)
 
-  const handleCopyLink = async (href: string, rawDisplay: string) => {
-    const ok = await copyToClipboard(href || rawDisplay)
+  const handleCopyAllLinks = async () => {
+    if (links.length === 0) return
+    const payload = links.map(l => l.href).join('\n')
+    const ok = await copyToClipboard(payload)
     if (ok) {
-      setCopiedHref(href)
-      setTimeout(() => {
-        setCopiedHref(prev => (prev === href ? null : prev))
-      }, 2000)
+      setCopiedLinks(true)
+      setTimeout(() => setCopiedLinks(false), 2000)
     }
   }
 
-  const handleReactClick = (emoji: string) => {
+  const handleReactClick = (emoji: string, closeAfter = false) => {
     if (!canReact || !onToggleReaction) return
     const info = reactionMap.get(emoji)
     const currentlyReacted = Boolean(info?.reactedByMe)
 
     onToggleReaction(id, emoji, currentlyReacted)
+    if (closeAfter) setPickerOpen(false)
 
     if (!currentlyReacted) {
       const seed = Date.now()
@@ -108,8 +120,6 @@ export function CommunityMessageCard({
       }, 800)
     }
   }
-
-  const totalReactions = reactions.reduce((sum, r) => sum + r.count, 0)
 
   return (
     <motion.div
@@ -163,91 +173,70 @@ export function CommunityMessageCard({
         )}
       </p>
 
-      {/* Extracted Link Cards with Copy Link Button */}
-      {links.length > 0 && (
-        <div className="flex flex-col gap-2">
-          {links.map((link) => {
-            const isCopied = copiedHref === link.href
-            return (
-              <div
-                key={link.href}
-                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 rounded-xl bg-white/85 border border-[#0A0A0A]/10 px-3 py-2 shadow-2xs"
-              >
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <div className="w-7 h-7 rounded-lg bg-[#454ADE]/12 text-[#454ADE] flex items-center justify-center shrink-0">
-                    <Link2 className="w-3.5 h-3.5" />
-                  </div>
-                  <a
-                    href={link.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-xs font-semibold text-[#0A0A0A] hover:text-[#454ADE] truncate transition-colors"
-                    title={link.href}
-                  >
-                    {link.display}
-                  </a>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <a
-                    href={link.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#f3f3f3] hover:bg-[#e8e8e8] text-[#0A0A0A] text-[11px] font-semibold transition-colors"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    Open
-                  </a>
-
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.92 }}
-                    onClick={() => handleCopyLink(link.href, link.display)}
-                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-bold cursor-pointer transition-colors ${
-                      isCopied
-                        ? 'bg-[#439775] text-white'
-                        : 'bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white'
-                    }`}
-                  >
-                    {isCopied ? (
-                      <>
-                        <Check className="w-3 h-3" />
-                        Copied!
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" />
-                        Copy Link
-                      </>
-                    )}
-                  </motion.button>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-
-      {/* Reaction Icons Row Below Message */}
-      <div className="pt-1.5 border-t border-[#0A0A0A]/8 flex flex-wrap items-center justify-between gap-2">
+      {/* Bottom Action Bar: Single React Icon (opens 5 emojis) + Active Reaction Counts + Compact Link Count & Copy */}
+      <div className="pt-2 border-t border-[#0A0A0A]/8 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span
-            className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-white/75 text-[#222222]/60 mr-0.5"
-            title="React to message"
-          >
-            <SmilePlus className="w-3.5 h-3.5" />
-          </span>
+          {/* Single React Trigger Button + 5-Emoji Popover */}
+          <div ref={pickerWrapRef} className="relative inline-flex">
+            <motion.button
+              type="button"
+              disabled={!canReact}
+              whileTap={canReact ? { scale: 0.9 } : undefined}
+              onClick={() => canReact && setPickerOpen(prev => !prev)}
+              aria-label="React to message"
+              title="React"
+              className={`inline-flex items-center justify-center w-8 h-8 rounded-full transition-all select-none ${
+                canReact ? 'cursor-pointer' : 'cursor-default opacity-60'
+              } ${
+                pickerOpen
+                  ? 'bg-[#0A0A0A] text-white shadow-sm'
+                  : 'bg-white/85 hover:bg-white text-[#0A0A0A]/80 border border-[#0A0A0A]/12'
+              }`}
+            >
+              <SmilePlus className="w-4 h-4" />
+            </motion.button>
 
-          {displayEmojis.map((emoji) => {
-            const info = reactionMap.get(emoji)
-            const count = info?.count ?? 0
-            const reactedByMe = Boolean(info?.reactedByMe)
-            const bursts = burstByEmoji[emoji] || []
-            const isPopping = poppingEmoji === emoji
+            <AnimatePresence>
+              {pickerOpen && (
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.85, y: 6 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.85, y: 6 }}
+                  transition={{ type: 'spring', stiffness: 450, damping: 26 }}
+                  className="absolute bottom-full left-0 mb-2 z-30 flex items-center gap-1 px-2 py-1.5 rounded-full bg-white shadow-[0_10px_30px_rgba(10,10,10,0.16)] border border-[#0A0A0A]/10"
+                >
+                  {REACTION_EMOJIS.map((emoji) => {
+                    const reactedByMe = Boolean(reactionMap.get(emoji)?.reactedByMe)
+                    return (
+                      <motion.button
+                        key={emoji}
+                        type="button"
+                        whileHover={{ scale: 1.25, y: -2 }}
+                        whileTap={{ scale: 0.85 }}
+                        onClick={() => handleReactClick(emoji, true)}
+                        aria-label={`React with ${emoji}`}
+                        className={`w-8 h-8 rounded-full flex items-center justify-center text-base cursor-pointer transition-colors ${
+                          reactedByMe
+                            ? 'bg-[#FF3040]/15 ring-2 ring-[#FF3040]/70'
+                            : 'hover:bg-[#f2f2f2]'
+                        }`}
+                      >
+                        {emoji}
+                      </motion.button>
+                    )
+                  })}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* Only show emojis that have count > 0 */}
+          {visibleCountPills.map((item) => {
+            const bursts = burstByEmoji[item.emoji] || []
+            const isPopping = poppingEmoji === item.emoji
 
             return (
-              <div key={emoji} className="relative inline-flex">
-                {/* Floating Emoji Burst Animation */}
+              <div key={item.emoji} className="relative inline-flex">
                 <AnimatePresence>
                   {bursts.map((particle) => (
                     <motion.span
@@ -269,7 +258,6 @@ export function CommunityMessageCard({
                   ))}
                 </AnimatePresence>
 
-                {/* Expanding Pulse Ring on React */}
                 <AnimatePresence>
                   {isPopping && (
                     <motion.span
@@ -292,42 +280,68 @@ export function CommunityMessageCard({
                       : { scale: 1 }
                   }
                   transition={{ duration: 0.38 }}
-                  onClick={() => handleReactClick(emoji)}
-                  aria-label={`React with ${emoji}`}
+                  onClick={() => handleReactClick(item.emoji)}
+                  aria-label={`Toggle ${item.emoji} reaction`}
                   className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold transition-all select-none ${
                     canReact ? 'cursor-pointer' : 'cursor-default'
                   } ${
-                    reactedByMe
+                    item.reactedByMe
                       ? 'bg-[#FF3040]/15 text-[#0A0A0A] ring-2 ring-[#FF3040]/70 shadow-xs'
-                      : count > 0
-                        ? 'bg-white/90 hover:bg-white text-[#0A0A0A] border border-[#0A0A0A]/12'
-                        : 'bg-white/65 hover:bg-white text-[#222222]/80 border border-transparent hover:border-[#0A0A0A]/10'
+                      : 'bg-white/90 hover:bg-white text-[#0A0A0A] border border-[#0A0A0A]/12'
                   }`}
                 >
-                  <span className="text-sm leading-none">{emoji}</span>
-                  {count > 0 && (
-                    <motion.span
-                      key={count}
-                      initial={{ scale: 0.7, opacity: 0.5 }}
-                      animate={{ scale: 1, opacity: 1 }}
-                      className={`text-[11px] font-bold tabular-nums ${
-                        reactedByMe ? 'text-[#FF3040]' : 'text-[#0A0A0A]'
-                      }`}
-                    >
-                      {count}
-                    </motion.span>
-                  )}
+                  <span className="text-sm leading-none">{item.emoji}</span>
+                  <span
+                    className={`text-[11px] font-bold tabular-nums ${
+                      item.reactedByMe ? 'text-[#FF3040]' : 'text-[#0A0A0A]'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
                 </motion.button>
               </div>
             )
           })}
         </div>
 
-        {totalReactions > 0 && (
-          <span className="text-[11px] font-semibold text-[#222222]/55">
-            {totalReactions} reaction{totalReactions === 1 ? '' : 's'}
-          </span>
-        )}
+        {/* Right Side: Total Reaction Count + Compact Link Count & Copy Button */}
+        <div className="flex items-center gap-2 ml-auto">
+          {totalReactions > 0 && (
+            <span className="text-[11px] font-semibold text-[#222222]/60 tabular-nums">
+              {totalReactions} {totalReactions === 1 ? 'react' : 'reacts'}
+            </span>
+          )}
+
+          {links.length > 0 && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.92 }}
+              onClick={handleCopyAllLinks}
+              title={`Copy ${links.length} link${links.length === 1 ? '' : 's'}`}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-bold cursor-pointer transition-colors ${
+                copiedLinks
+                  ? 'bg-[#439775] text-white'
+                  : 'bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white'
+              }`}
+            >
+              {copiedLinks ? (
+                <>
+                  <Check className="w-3 h-3" />
+                  <span>Copied!</span>
+                </>
+              ) : (
+                <>
+                  <Link2 className="w-3 h-3" />
+                  <span>Copy Link</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-bold tabular-nums">
+                    {links.length}
+                  </span>
+                  <Copy className="w-3 h-3 opacity-80" />
+                </>
+              )}
+            </motion.button>
+          )}
+        </div>
       </div>
     </motion.div>
   )
