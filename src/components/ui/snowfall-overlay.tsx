@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { cn } from '@/lib/utils'
 
 interface FlakeConfig {
@@ -35,11 +35,11 @@ const SNOW_FLAKES: FlakeConfig[] = [
   { id: 16, left: 89, size: 5, duration: 9.4, delay: -6.8, drift: -9, opacity: 0.66, tone: 'sky' },
 
   // Sparse gentle flakes across middle (low opacity so text stays 100% clear)
-  { id: 17, left: 25, size: 5, duration: 12.5, delay: -4.0, drift: 10, opacity: 0.3, tone: 'sky' },
-  { id: 18, left: 36, size: 12, duration: 14.5, delay: -9.5, drift: -10, opacity: 0.28, isSymbol: true, tone: 'indigo' },
-  { id: 19, left: 48, size: 5, duration: 11.2, delay: -2.4, drift: 8, opacity: 0.25, tone: 'sky' },
-  { id: 20, left: 60, size: 12, duration: 15.2, delay: -7.2, drift: -12, opacity: 0.28, isSymbol: true, tone: 'sky' },
-  { id: 21, left: 72, size: 5, duration: 12.0, delay: -5.3, drift: 10, opacity: 0.3, tone: 'indigo' },
+  { id: 17, left: 25, size: 5, duration: 12.5, delay: -4.0, drift: 10, opacity: 0.28, tone: 'sky' },
+  { id: 18, left: 36, size: 12, duration: 14.5, delay: -9.5, drift: -10, opacity: 0.26, isSymbol: true, tone: 'indigo' },
+  { id: 19, left: 48, size: 5, duration: 11.2, delay: -2.4, drift: 8, opacity: 0.24, tone: 'sky' },
+  { id: 20, left: 60, size: 12, duration: 15.2, delay: -7.2, drift: -12, opacity: 0.26, isSymbol: true, tone: 'sky' },
+  { id: 21, left: 72, size: 5, duration: 12.0, delay: -5.3, drift: 10, opacity: 0.28, tone: 'indigo' },
 ]
 
 interface SnowfallOverlayProps {
@@ -48,11 +48,27 @@ interface SnowfallOverlayProps {
 }
 
 export function SnowfallOverlay({ variant = 'dark', className }: SnowfallOverlayProps) {
+  // Enable snowfall only on PC / Laptop viewports (768px and above); disabled on phones
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false
+    return window.matchMedia('(min-width: 768px)').matches
+  })
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 768px)')
+    const onChange = () => setIsDesktop(mq.matches)
+    onChange()
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  if (!isDesktop) return null
+
   return (
     <div
       aria-hidden="true"
       className={cn(
-        'pointer-events-none select-none overflow-hidden inset-0',
+        'hidden md:block pointer-events-none select-none overflow-hidden inset-0',
         className
       )}
     >
@@ -92,6 +108,30 @@ export function SnowfallOverlay({ variant = 'dark', className }: SnowfallOverlay
           </span>
         )
       })}
+
+      {/* Temporary Collected Snow Drift at the Bottom Edge (collects, rests, and gently melts) */}
+      <div
+        className="absolute inset-x-0 bottom-0 h-6 overflow-hidden pointer-events-none"
+        style={{
+          animation: 'skillflowSnowBank 18s ease-in-out infinite',
+          transformOrigin: 'bottom center',
+        }}
+      >
+        <svg
+          viewBox="0 0 1440 48"
+          preserveAspectRatio="none"
+          className="w-full h-full block"
+        >
+          <path
+            d="M0,26 C120,10 240,32 360,20 C480,8 600,30 720,18 C840,6 960,28 1080,16 C1200,4 1320,26 1440,14 L1440,48 L0,48 Z"
+            fill={variant === 'dark' ? 'rgba(224, 242, 254, 0.28)' : 'rgba(125, 211, 252, 0.35)'}
+          />
+          <path
+            d="M0,34 C160,20 300,38 460,26 C620,14 780,36 960,24 C1120,14 1280,34 1440,22 L1440,48 L0,48 Z"
+            fill={variant === 'dark' ? 'rgba(255, 255, 255, 0.42)' : 'rgba(186, 230, 253, 0.55)'}
+          />
+        </svg>
+      </div>
     </div>
   )
 }
