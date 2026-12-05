@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom'
 import DemoOne from './demo'
 import StudentSignup from '@/pages/student/Signup'
@@ -12,6 +13,32 @@ import { SnowfallOverlay } from '@/components/ui/snowfall-overlay'
 
 function GlobalSnowfall() {
   const { pathname } = useLocation()
+  const [quizPlaying, setQuizPlaying] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return false
+    return document.body.dataset.quizPlaying === 'true' || Boolean(document.fullscreenElement)
+  })
+
+  useEffect(() => {
+    const onQuizState = (e: Event) => {
+      const custom = e as CustomEvent<boolean>
+      setQuizPlaying(Boolean(custom.detail) || Boolean(document.fullscreenElement))
+    }
+    const onFullscreenChange = () => {
+      setQuizPlaying(
+        document.body.dataset.quizPlaying === 'true' || Boolean(document.fullscreenElement)
+      )
+    }
+
+    window.addEventListener('skillflow-quiz-state', onQuizState)
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    return () => {
+      window.removeEventListener('skillflow-quiz-state', onQuizState)
+      document.removeEventListener('fullscreenchange', onFullscreenChange)
+    }
+  }, [])
+
+  if (quizPlaying) return null
+
   const isLightPage =
     pathname.startsWith('/student/dashboard') ||
     pathname.startsWith('/admin/dashboard')

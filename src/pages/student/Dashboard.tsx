@@ -659,6 +659,17 @@ export default function StudentDashboard() {
     return () => clearInterval(timerId)
   }, [quizScreen, questions.length, timeLeft, handleSubmitAttempt])
 
+  // Notify global snowfall to stay hidden while actively playing a quiz
+  useEffect(() => {
+    const isPlayingQuiz = currentTab === 'quiz' && quizScreen === 'quiz'
+    document.body.dataset.quizPlaying = isPlayingQuiz ? 'true' : 'false'
+    window.dispatchEvent(new CustomEvent('skillflow-quiz-state', { detail: isPlayingQuiz }))
+    return () => {
+      document.body.dataset.quizPlaying = 'false'
+      window.dispatchEvent(new CustomEvent('skillflow-quiz-state', { detail: false }))
+    }
+  }, [currentTab, quizScreen])
+
   const formatTimer = (seconds: number) => {
     const mins = Math.floor(seconds / 60)
     const secs = seconds % 60
