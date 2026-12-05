@@ -11,8 +11,10 @@ import {
 import { 
   Home, Zap, MessageSquare, Settings, Users, 
   UserPlus, LogOut, Loader2, CheckCircle2, AlertCircle,
-  Plus, Trash2, Clock, Trophy, ChevronDown, ChevronUp
+  Plus, Trash2, Clock, Trophy, ChevronDown, ChevronUp,
+  Sparkles, ClipboardPaste, Check, RotateCcw
 } from 'lucide-react'
+import { parsePastedQuestions, type ParsedQuestion } from '@/lib/question-parser'
 import BottomNavBar, { type NavItem } from '@/components/ui/bottom-nav-bar'
 
 type AdminTab = 'overview' | 'quizzes' | 'broadcast' | 'users' | 'settings'
@@ -20,14 +22,24 @@ type AdminTab = 'overview' | 'quizzes' | 'broadcast' | 'users' | 'settings'
 interface QuestionDraft {
   question_text: string
   options: [string, string, string, string]
-  correct_option: number
+  correct_option: number | null
 }
 
 const createEmptyQuestion = (): QuestionDraft => ({
   question_text: '',
   options: ['', '', '', ''],
-  correct_option: 0,
+  correct_option: null,
 })
+
+const SAMPLE_PASTE_TEXT = `1. Which hook is used for side effects in React?
+A) useState
+B) useEffect
+C) useMemo
+D) useRef
+
+2. What does HTTP stand for?
+A) HyperText Transfer Protocol   B) High Text Transfer Protocol
+C) Hyperlink Text Process        D) Hyper Tool Transfer Path`
 
 export default function AdminDashboard() {
   const navigate = useNavigate()
@@ -46,6 +58,10 @@ export default function AdminDashboard() {
   const [durationMinutes, setDurationMinutes] = useState<number>(8)
   const [questionList, setQuestionList] = useState<QuestionDraft[]>([createEmptyQuestion()])
   const [creatingQuiz, setCreatingQuiz] = useState(false)
+
+  // Smart Bulk Paste & Auto-Align
+  const [rawPasteText, setRawPasteText] = useState('')
+  const [parsedPreview, setParsedPreview] = useState<ParsedQuestion[]>([])
 
   // Community Broadcast
   const [broadcastMsg, setBroadcastMsg] = useState('')
@@ -206,6 +222,71 @@ export default function AdminDashboard() {
     setQuestionList(prev => prev.map((q, i) => (i === qIndex ? { ...q, correct_option: optIndex } : q)))
   }
 
+  // Smart Bulk Paste Handlers
+  const handlePasteTextChange = (value: string) => {
+    setRawPasteText(value)
+    setParsedPreview(parsePastedQuestions(value))
+  }
+
+  const handlePreviewCorrectToggle = (qIndex: number, optIndex: number) => {
+    setParsedPreview(prev =>
+      prev.map((q, i) =>
+        i === qIndex
+          ? { ...q, correct_option: optIndex, answerDetected: true }
+          : q
+      )
+    )
+  }
+
+  const handleApplyAlignedQuestions = (mode: 'append' | 'replace') => {
+    if (parsedPreview.length === 0) return
+
+    const hasExistingContent = questionList.some(
+      q => q.question_text.trim() !== '' || q.options.some(o => o.trim() !== '')
+    )
+
+    const shouldReplace = mode === 'replace' || !hasExistingContent
+    const existingCount = shouldReplace ? 0 : questionList.length
+    const availableSlots = 15 - existingCount
+
+    if (availableSlots <= 0) {
+      return showToast('error', 'Maximum 15 questions reached. Remove some or use Replace All.')
+    }
+
+    const itemsToAdd = parsedPreview.slice(0, availableSlots).map<QuestionDraft>(p => ({
+      question_text: p.question_text,
+      options: [...p.options] as [string, string, string, string],
+      correct_option: p.correct_option,
+    }))
+
+    if (shouldReplace) {
+      setQuestionList(itemsToAdd)
+    } else {
+      setQuestionList(prev => [...prev, ...itemsToAdd])
+    }
+
+    const untickedCount = itemsToAdd.filter(q => q.correct_option === null).length
+    if (parsedPreview.length > availableSlots) {
+      showToast(
+        'success',
+        `Aligned ${itemsToAdd.length} of ${parsedPreview.length} questions (15 max limit).`
+      )
+    } else if (untickedCount > 0) {
+      showToast(
+        'success',
+        `Aligned ${itemsToAdd.length} question${itemsToAdd.length > 1 ? 's' : ''}! Tick the correct answer${untickedCount > 1 ? 's' : ''} below.`
+      )
+    } else {
+      showToast(
+        'success',
+        `Aligned ${itemsToAdd.length} question${itemsToAdd.length > 1 ? 's' : ''} with answers ready!`
+      )
+    }
+
+    setRawPasteText('')
+    setParsedPreview([])
+  }
+
   // Create Quiz (Batch insert quiz + all questions)
   const handleCreateQuiz = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -222,6 +303,9 @@ export default function AdminDashboard() {
       }
       if (q.options.some(o => !o.trim())) {
         return showToast('error', `Question ${i + 1}: All 4 options must be filled.`)
+      }
+      if (q.correct_option === null || q.correct_option < 0 || q.correct_option > 3) {
+        return showToast('error', `Question ${i + 1}: Please tick the correct option.`)
       }
     }
 
@@ -245,7 +329,7 @@ export default function AdminDashboard() {
         quiz_id: quiz.id,
         question_text: q.question_text.trim(),
         options: q.options.map(o => o.trim()),
-        correct_option: q.correct_option,
+        correct_option: q.correct_option as number,
       }))
 
       const { error: questErr } = await supabase.from('questions').insert(questionsPayload)
@@ -557,16 +641,186 @@ export default function AdminDashboard() {
                   </div>
                 </div>
 
+                {/* Smart Paste & Auto-Align Section */}
+                <div className="rounded-xl p-5 bg-[#454ADE]/12 border border-[#454ADE]/20 flex flex-col gap-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="-rotate-1 px-3 py-1 rounded-full bg-[#454ADE] text-white text-[11px] font-bold inline-flex items-center gap-1.5 shadow-sm">
+                        <Sparkles className="w-3 h-3" />
+                        Quick Paste &amp; Auto-Align
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#222222]/65">
+                        1 or multiple questions
+                      </span>
+                    </div>
+
+                    {!rawPasteText.trim() ? (
+                      <button
+                        type="button"
+                        onClick={() => handlePasteTextChange(SAMPLE_PASTE_TEXT)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/85 hover:bg-white text-[#454ADE] text-[11px] font-bold cursor-pointer transition-colors shadow-xs"
+                      >
+                        <ClipboardPaste className="w-3 h-3" />
+                        Try Sample
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handlePasteTextChange('')}
+                        className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/85 hover:bg-white text-[#FF0F67] text-[11px] font-bold cursor-pointer transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-[#222222]/75 leading-relaxed">
+                    Paste your full question(s) with options (A/B/C/D, 1/2/3/4, or plain lines) together below. It will auto-align every question &amp; option so you only have to tick the right answer!
+                  </p>
+
+                  <textarea
+                    rows={5}
+                    className="w-full bg-white rounded-xl px-4 py-3 text-xs sm:text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE] resize-y font-normal select-text"
+                    placeholder={`Paste here... e.g.\nWhat is React?\nA) A database\nB) A UI library\nC) An OS\nD) A browser`}
+                    value={rawPasteText}
+                    onChange={e => handlePasteTextChange(e.target.value)}
+                  />
+
+                  {/* Live Aligned Preview with Instant Answer Tick */}
+                  {parsedPreview.length > 0 && (
+                    <div className="flex flex-col gap-3 pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#0A0A0A] flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-[#439775]" />
+                          Aligned {parsedPreview.length} {parsedPreview.length === 1 ? 'Question' : 'Questions'} — Tick correct option{parsedPreview.length > 1 ? 's' : ''}:
+                        </span>
+                        <span className="text-[11px] font-semibold text-[#222222]/60">
+                          {parsedPreview.filter(p => p.correct_option !== null).length}/{parsedPreview.length} ticked
+                        </span>
+                      </div>
+
+                      <div className="flex flex-col gap-2.5 max-h-96 overflow-y-auto pr-1">
+                        {parsedPreview.map((item, pIdx) => (
+                          <div
+                            key={pIdx}
+                            className="rounded-xl bg-white p-3.5 border border-[#0A0A0A]/10 flex flex-col gap-2.5 shadow-xs"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="text-xs sm:text-sm font-semibold text-[#0A0A0A] whitespace-pre-line">
+                                <span className="inline-block mr-1.5 px-2 py-0.5 rounded-full bg-[#0A0A0A] text-white text-[10px] font-bold align-middle">
+                                  Q{pIdx + 1}
+                                </span>
+                                {item.question_text || <span className="text-[#FF0F67] italic">Missing question text</span>}
+                              </div>
+                              {item.correct_option !== null ? (
+                                <span className="shrink-0 px-2.5 py-0.5 rounded-full bg-[#439775]/15 text-[#439775] text-[10px] font-bold">
+                                  ✓ {String.fromCharCode(65 + item.correct_option)}
+                                </span>
+                              ) : (
+                                <span className="shrink-0 px-2.5 py-0.5 rounded-full bg-[#FFF07C]/70 text-[#0A0A0A] text-[10px] font-bold">
+                                  Tick ans
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {item.options.map((opt, oIdx) => {
+                                const isTicked = item.correct_option === oIdx
+                                return (
+                                  <button
+                                    key={oIdx}
+                                    type="button"
+                                    onClick={() => handlePreviewCorrectToggle(pIdx, oIdx)}
+                                    className={`flex items-center gap-2 px-3 py-2 rounded-lg text-left text-xs transition-all cursor-pointer border ${
+                                      isTicked
+                                        ? 'bg-[#439775]/15 border-[#439775] text-[#0A0A0A] font-semibold'
+                                        : 'bg-[#f7f7f7] hover:bg-[#efefef] border-transparent text-[#222222]'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-bold shrink-0 transition-colors ${
+                                        isTicked
+                                          ? 'bg-[#439775] text-white'
+                                          : 'bg-white border border-[#0A0A0A]/20 text-[#0A0A0A]'
+                                      }`}
+                                    >
+                                      {isTicked ? <Check className="w-3 h-3" /> : String.fromCharCode(65 + oIdx)}
+                                    </span>
+                                    <span className="truncate flex-1">
+                                      {opt || <span className="text-[#222222]/40 italic">Empty option {String.fromCharCode(65 + oIdx)}</span>}
+                                    </span>
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {(() => {
+                        const hasExistingContent = questionList.some(
+                          q => q.question_text.trim() !== '' || q.options.some(o => o.trim() !== '')
+                        )
+                        const remainingSlots = 15 - (hasExistingContent ? questionList.length : 0)
+                        return (
+                          <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                            {hasExistingContent ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={remainingSlots <= 0}
+                                  onClick={() => handleApplyAlignedQuestions('append')}
+                                  className="flex-1 py-2.5 px-4 rounded-full font-bold text-xs bg-[#454ADE] hover:opacity-95 text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-opacity"
+                                >
+                                  Append to Quiz ({remainingSlots} slot{remainingSlots === 1 ? '' : 's'} left)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleApplyAlignedQuestions('replace')}
+                                  className="py-2.5 px-5 rounded-full font-bold text-xs bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer transition-colors"
+                                >
+                                  Replace All
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleApplyAlignedQuestions('replace')}
+                                className="w-full py-2.5 px-4 rounded-full font-bold text-xs bg-[#454ADE] hover:opacity-95 text-white cursor-pointer transition-opacity"
+                              >
+                                Align {parsedPreview.length} {parsedPreview.length === 1 ? 'Question' : 'Questions'} into Quiz
+                              </button>
+                            )}
+                          </div>
+                        )
+                      })()}
+                    </div>
+                  )}
+                </div>
+
                 {/* Dynamic Question Blocks */}
                 {questionList.map((q, qIdx) => (
                   <div
                     key={qIdx}
                     className="rounded-xl p-5 bg-[#f0f0f0] flex flex-col gap-3 transition-all duration-200 ease-in-out"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="-rotate-1 px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold">
-                        Question {qIdx + 1}
-                      </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="-rotate-1 px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold">
+                          Question {qIdx + 1}
+                        </span>
+                        {q.correct_option !== null ? (
+                          <span className="px-2.5 py-0.5 rounded-full bg-[#439775]/20 text-[#2c6e53] text-[11px] font-bold inline-flex items-center gap-1">
+                            <Check className="w-3 h-3" />
+                            Ans: {String.fromCharCode(65 + q.correct_option)}
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-0.5 rounded-full bg-[#FFF07C] text-[#0A0A0A] text-[11px] font-bold">
+                            Tick correct ans
+                          </span>
+                        )}
+                      </div>
                       {qIdx > 0 && (
                         <button
                           type="button"
@@ -581,33 +835,47 @@ export default function AdminDashboard() {
 
                     <textarea
                       rows={2}
-                      className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE] resize-none"
+                      className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE] resize-none select-text"
                       placeholder={`Enter question ${qIdx + 1} text...`}
                       value={q.question_text}
                       onChange={e => handleQuestionTextChange(qIdx, e.target.value)}
                     />
 
                     <label className="text-[11px] font-bold uppercase text-[#222222]/70 mt-1">
-                      Options (Select correct answer)
+                      Options (Tick the correct answer)
                     </label>
                     <div className="flex flex-col gap-2.5">
-                      {q.options.map((opt, optIdx) => (
-                        <div key={optIdx} className="flex items-center gap-3">
-                          <input
-                            type="radio"
-                            name={`correctOpt-${qIdx}`}
-                            checked={q.correct_option === optIdx}
-                            onChange={() => handleCorrectOptChange(qIdx, optIdx)}
-                            className="w-4 h-4 accent-[#439775] cursor-pointer shrink-0"
-                          />
-                          <input
-                            className="flex-1 bg-white rounded-xl px-4 py-2.5 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE]"
-                            placeholder={`Option ${String.fromCharCode(65 + optIdx)}`}
-                            value={opt}
-                            onChange={e => handleOptionChange(qIdx, optIdx, e.target.value)}
-                          />
-                        </div>
-                      ))}
+                      {q.options.map((opt, optIdx) => {
+                        const isCorrect = q.correct_option === optIdx
+                        return (
+                          <div
+                            key={optIdx}
+                            className={`flex items-center gap-2.5 rounded-xl p-1.5 transition-all ${
+                              isCorrect ? 'bg-[#439775]/15 ring-2 ring-[#439775]' : ''
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleCorrectOptChange(qIdx, optIdx)}
+                              title={`Mark Option ${String.fromCharCode(65 + optIdx)} as correct`}
+                              aria-label={`Mark Option ${String.fromCharCode(65 + optIdx)} as correct`}
+                              className={`w-9 h-9 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 cursor-pointer transition-all ${
+                                isCorrect
+                                  ? 'bg-[#439775] text-white shadow-sm'
+                                  : 'bg-white text-[#0A0A0A]/70 hover:bg-[#439775]/15 hover:text-[#439775] border border-[#0A0A0A]/15'
+                              }`}
+                            >
+                              {isCorrect ? <Check className="w-4 h-4" /> : String.fromCharCode(65 + optIdx)}
+                            </button>
+                            <input
+                              className="flex-1 bg-white rounded-xl px-4 py-2.5 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE] select-text"
+                              placeholder={`Option ${String.fromCharCode(65 + optIdx)}`}
+                              value={opt}
+                              onChange={e => handleOptionChange(qIdx, optIdx, e.target.value)}
+                            />
+                          </div>
+                        )
+                      })}
                     </div>
                   </div>
                 ))}
