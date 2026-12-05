@@ -7,12 +7,19 @@ export interface ReactionRecord {
   message_id: string
   user_id: string
   emoji: string
+  reactor_name?: string
+}
+
+export interface ReactorInfo {
+  userId: string
+  name: string
 }
 
 export interface EmojiCount {
   emoji: string
   count: number
   reactedByMe: boolean
+  reactors: ReactorInfo[]
 }
 
 export type ReactionsByMessage = Record<string, EmojiCount[]>
@@ -127,17 +134,30 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 
 export function buildReactionsMap(
   records: ReactionRecord[],
-  currentUserId?: string
+  currentUserId?: string,
+  currentUserName?: string
 ): ReactionsByMessage {
-  const grouped: Record<string, Record<string, { count: number; reactedByMe: boolean }>> = {}
+  const grouped: Record<
+    string,
+    Record<string, { count: number; reactedByMe: boolean; reactors: ReactorInfo[] }>
+  > = {}
 
   for (const rec of records) {
     if (!grouped[rec.message_id]) grouped[rec.message_id] = {}
     if (!grouped[rec.message_id][rec.emoji]) {
-      grouped[rec.message_id][rec.emoji] = { count: 0, reactedByMe: false }
+      grouped[rec.message_id][rec.emoji] = { count: 0, reactedByMe: false, reactors: [] }
     }
+    const isMe = Boolean(currentUserId && rec.user_id === currentUserId)
+    const displayName =
+      rec.reactor_name?.trim() ||
+      (isMe ? currentUserName?.trim() || 'You' : 'Student')
+
     grouped[rec.message_id][rec.emoji].count += 1
-    if (currentUserId && rec.user_id === currentUserId) {
+    grouped[rec.message_id][rec.emoji].reactors.push({
+      userId: rec.user_id,
+      name: displayName,
+    })
+    if (isMe) {
       grouped[rec.message_id][rec.emoji].reactedByMe = true
     }
   }
@@ -148,6 +168,7 @@ export function buildReactionsMap(
       emoji,
       count: info.count,
       reactedByMe: info.reactedByMe,
+      reactors: info.reactors,
     }))
   }
   return result
@@ -157,26 +178,50 @@ export function applyOptimisticReaction(
   prev: ReactionsByMessage,
   messageId: string,
   emoji: string,
-  currentlyReacted: boolean
+  currentlyReacted: boolean,
+  currentUserId?: string,
+  currentUserName?: string
 ): ReactionsByMessage {
   const existing = prev[messageId] || []
   const found = existing.find(e => e.emoji === emoji)
+  const myId = currentUserId || 'me'
+  const myName = currentUserName?.trim() || 'You'
   let updated: EmojiCount[]
 
   if (currentlyReacted) {
     updated = existing
       .map(e =>
         e.emoji === emoji
-          ? { ...e, count: Math.max(0, e.count - 1), reactedByMe: false }
+          ? {
+              ...e,
+              count: Math.max(0, e.count - 1),
+              reactedByMe: false,
+              reactors: e.reactors.filter(r => r.userId !== myId),
+            }
           : e
       )
       .filter(e => e.count > 0)
   } else if (found) {
     updated = existing.map(e =>
-      e.emoji === emoji ? { ...e, count: e.count + 1, reactedByMe: true } : e
+      e.emoji === emoji
+        ? {
+            ...e,
+            count: e.count + 1,
+            reactedByMe: true,
+            reactors: [...e.reactors.filter(r => r.userId !== myId), { userId: myId, name: myName }],
+          }
+        : e
     )
   } else {
-    updated = [...existing, { emoji, count: 1, reactedByMe: true }]
+    updated = [
+      ...existing,
+      {
+        emoji,
+        count: 1,
+        reactedByMe: true,
+        reactors: [{ userId: myId, name: myName }],
+      },
+    ]
   }
 
   return { ...prev, [messageId]: updated }
@@ -205,31 +250,75 @@ function writeLocalReactions(records: ReactionRecord[]) {
 
 export async function fetchCommunityReactions(
   messageIds: string[],
-  currentUserId?: string
+  currentUserId?: string,
+  currentUserName?: string
 ): Promise<{ map: ReactionsByMessage; records: ReactionRecord[]; usingFallback: boolean }> {
   if (messageIds.length === 0) {
     return { map: {}, records: [], usingFallback: false }
   }
 
+  // Prefer RPC that joins reactor names for all authenticated users
+  const { data: rpcData, error: rpcError } = await supabase.rpc(
+    'get_community_reactions_with_names',
+    { p_message_ids: messageIds }
+  )
+
+  if (!rpcError && Array.isArray(rpcData)) {
+    const rows = rpcData as ReactionRecord[]
+    return {
+      map: buildReactionsMap(rows, currentUserId, currentUserName),
+      records: rows,
+      usingFallback: false,
+    }
+  }
+
+  // Fallback to direct table select + optional profile join if RPC isn't installed yet
   const { data, error } = await supabase
+    .from('community_reactions')
+    .select('id, message_id, user_id, emoji, profiles(name, email)')
+    .in('message_id', messageIds)
+
+  if (!error && Array.isArray(data)) {
+    const rows: ReactionRecord[] = data.map((row: any) => {
+      const prof = Array.isArray(row.profiles) ? row.profiles[0] : row.profiles
+      const nameFromProf =
+        prof?.name?.trim() ||
+        (prof?.email ? String(prof.email).split('@')[0] : undefined)
+      return {
+        id: row.id,
+        message_id: row.message_id,
+        user_id: row.user_id,
+        emoji: row.emoji,
+        reactor_name: nameFromProf,
+      }
+    })
+    return {
+      map: buildReactionsMap(rows, currentUserId, currentUserName),
+      records: rows,
+      usingFallback: false,
+    }
+  }
+
+  // Plain select fallback if profiles relation blocked
+  const { data: plainData, error: plainError } = await supabase
     .from('community_reactions')
     .select('id, message_id, user_id, emoji')
     .in('message_id', messageIds)
 
-  if (error) {
-    const local = readLocalReactions().filter(r => messageIds.includes(r.message_id))
+  if (!plainError && Array.isArray(plainData)) {
+    const rows = plainData as ReactionRecord[]
     return {
-      map: buildReactionsMap(local, currentUserId),
-      records: local,
-      usingFallback: true,
+      map: buildReactionsMap(rows, currentUserId, currentUserName),
+      records: rows,
+      usingFallback: false,
     }
   }
 
-  const rows = (data || []) as ReactionRecord[]
+  const local = readLocalReactions().filter(r => messageIds.includes(r.message_id))
   return {
-    map: buildReactionsMap(rows, currentUserId),
-    records: rows,
-    usingFallback: false,
+    map: buildReactionsMap(local, currentUserId, currentUserName),
+    records: local,
+    usingFallback: true,
   }
 }
 
@@ -237,7 +326,8 @@ export async function toggleCommunityReaction(
   messageId: string,
   userId: string,
   emoji: string,
-  currentlyReacted: boolean
+  currentlyReacted: boolean,
+  reactorName?: string
 ): Promise<{ ok: boolean; usingFallback: boolean }> {
   if (currentlyReacted) {
     const { error } = await supabase
@@ -264,7 +354,7 @@ export async function toggleCommunityReaction(
     ? local.filter(
         r => !(r.message_id === messageId && r.user_id === userId && r.emoji === emoji)
       )
-    : [...local, { message_id: messageId, user_id: userId, emoji }]
+    : [...local, { message_id: messageId, user_id: userId, emoji, reactor_name: reactorName }]
   writeLocalReactions(next)
   return { ok: true, usingFallback: true }
 }

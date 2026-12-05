@@ -7,6 +7,7 @@ import {
   awardBonusPoints,
   getAllStudentsWithScores,
   deleteStudentAccount,
+  regradeQuizAttempts,
   type StudentWithScores,
 } from '@/lib/quiz-backend'
 import { 
@@ -71,11 +72,26 @@ export default function AdminDashboard() {
   const [rawPasteText, setRawPasteText] = useState('')
   const [parsedPreview, setParsedPreview] = useState<ParsedQuestion[]>([])
 
+  // Existing Quizzes & Answer Key Editor
+  const [existingQuizzes, setExistingQuizzes] = useState<Array<{ id: string; title: string; is_active: boolean; created_at: string }>>([])
+  const [loadingExistingQuizzes, setLoadingExistingQuizzes] = useState(false)
+  const [editingQuizId, setEditingQuizId] = useState<string | null>(null)
+  const [editingQuestions, setEditingQuestions] = useState<Array<{
+    id: string
+    question_text: string
+    options: string[]
+    correct_option: number
+    original_correct: number
+  }>>([])
+  const [loadingEditQuestions, setLoadingEditQuestions] = useState(false)
+  const [savingRegrade, setSavingRegrade] = useState(false)
+
   // Community Broadcast
   const [broadcastMsg, setBroadcastMsg] = useState('')
   const [broadcasting, setBroadcasting] = useState(false)
   const [recentMsgs, setRecentMsgs] = useState<any[]>([])
   const [broadcastReactions, setBroadcastReactions] = useState<ReactionsByMessage>({})
+  const [reactionsFallback, setReactionsFallback] = useState(false)
   const [deletingMsgId, setDeletingMsgId] = useState<string | null>(null)
 
   // User Management Quick Actions & All Students Bonus Points
@@ -138,9 +154,11 @@ export default function AdminDashboard() {
       if (msgsList.length > 0) {
         const reactRes = await fetchCommunityReactions(
           msgsList.map((m: any) => m.id),
-          user.id
+          user.id,
+          prof?.name || 'Admin'
         )
         setBroadcastReactions(reactRes.map)
+        setReactionsFallback(reactRes.usingFallback)
       }
 
       setLoading(false)
@@ -187,11 +205,88 @@ export default function AdminDashboard() {
     }
   }
 
-  const refreshBroadcastReactions = useCallback(async (msgIds: string[], userId?: string) => {
+  const refreshBroadcastReactions = useCallback(async (msgIds: string[], userId?: string, userName?: string) => {
     if (msgIds.length === 0) return
-    const reactRes = await fetchCommunityReactions(msgIds, userId)
+    const reactRes = await fetchCommunityReactions(msgIds, userId, userName)
     setBroadcastReactions(reactRes.map)
+    setReactionsFallback(reactRes.usingFallback)
   }, [])
+
+  const loadExistingQuizzes = useCallback(async () => {
+    setLoadingExistingQuizzes(true)
+    try {
+      const { data, error } = await supabase
+        .from('quizzes')
+        .select('id, title, is_active, created_at')
+        .order('created_at', { ascending: false })
+        .limit(15)
+      if (error) throw error
+      setExistingQuizzes(data || [])
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to load existing quizzes.')
+    } finally {
+      setLoadingExistingQuizzes(false)
+    }
+  }, [])
+
+  const handleOpenEditQuiz = async (quizId: string) => {
+    if (editingQuizId === quizId) {
+      setEditingQuizId(null)
+      setEditingQuestions([])
+      return
+    }
+    setEditingQuizId(quizId)
+    setLoadingEditQuestions(true)
+    try {
+      const { data, error } = await supabase
+        .from('questions')
+        .select('id, question_text, options, correct_option')
+        .eq('quiz_id', quizId)
+      if (error) throw error
+      setEditingQuestions(
+        (data || []).map((q: any) => ({
+          id: q.id,
+          question_text: q.question_text,
+          options: Array.isArray(q.options) ? q.options : [],
+          correct_option: Number(q.correct_option ?? 0),
+          original_correct: Number(q.correct_option ?? 0),
+        }))
+      )
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to load quiz questions.')
+    } finally {
+      setLoadingEditQuestions(false)
+    }
+  }
+
+  const handleSaveAnswersAndRegrade = async () => {
+    if (!editingQuizId) return
+    setSavingRegrade(true)
+    try {
+      const changed = editingQuestions.filter(q => q.correct_option !== q.original_correct)
+      for (const q of changed) {
+        const { error } = await supabase
+          .from('questions')
+          .update({ correct_option: q.correct_option })
+          .eq('id', q.id)
+        if (error) throw error
+      }
+
+      const res = await regradeQuizAttempts(editingQuizId)
+      setEditingQuestions(prev =>
+        prev.map(q => ({ ...q, original_correct: q.correct_option }))
+      )
+      showToast(
+        'success',
+        `Saved answers & regenerated points! (${res.attempts_regraded} attempts, ${res.students_updated} students updated)`
+      )
+      await refreshAdminLeaderboard()
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to save answers / regenerate points. Run 009_admin_quiz_regrade.sql in Supabase.')
+    } finally {
+      setSavingRegrade(false)
+    }
+  }
 
   const handleAdminToggleReaction = async (
     messageId: string,
@@ -200,19 +295,24 @@ export default function AdminDashboard() {
   ) => {
     const userId = profile?.id
     if (!userId) return
-    setBroadcastReactions(prev => applyOptimisticReaction(prev, messageId, emoji, currentlyReacted))
-    await toggleCommunityReaction(messageId, userId, emoji, currentlyReacted)
+    const adminName = profile?.name || 'Admin'
+    setBroadcastReactions(prev =>
+      applyOptimisticReaction(prev, messageId, emoji, currentlyReacted, userId, adminName)
+    )
+    await toggleCommunityReaction(messageId, userId, emoji, currentlyReacted, adminName)
   }
 
   useEffect(() => {
     if (currentTab === 'overview' && !loading) {
       refreshAdminLeaderboard()
+    } else if (currentTab === 'quizzes' && !loading) {
+      loadExistingQuizzes()
     } else if ((currentTab === 'settings' || currentTab === 'users') && !loading) {
       loadAllStudents()
     } else if (currentTab === 'broadcast' && !loading && recentMsgs.length > 0) {
-      refreshBroadcastReactions(recentMsgs.map(m => m.id), profile?.id)
+      refreshBroadcastReactions(recentMsgs.map(m => m.id), profile?.id, profile?.name || 'Admin')
     }
-  }, [currentTab, loading, refreshAdminLeaderboard, loadAllStudents, refreshBroadcastReactions, profile?.id])
+  }, [currentTab, loading, refreshAdminLeaderboard, loadExistingQuizzes, loadAllStudents, refreshBroadcastReactions, profile?.id, profile?.name])
 
   useEffect(() => {
     const channel = supabase
@@ -224,12 +324,21 @@ export default function AdminDashboard() {
           refreshAdminLeaderboard()
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'community_reactions' },
+        () => {
+          if (recentMsgs.length > 0) {
+            refreshBroadcastReactions(recentMsgs.map(m => m.id), profile?.id)
+          }
+        }
+      )
       .subscribe()
 
     return () => {
       supabase.removeChannel(channel)
     }
-  }, [refreshAdminLeaderboard])
+  }, [refreshAdminLeaderboard, refreshBroadcastReactions, recentMsgs, profile?.id])
 
   // Question Draft Helpers (1 to 15 questions)
   const handleAddQuestion = () => {
@@ -1009,6 +1118,134 @@ export default function AdminDashboard() {
                     : `Publish Quiz (${questionList.length} ${questionList.length === 1 ? 'Question' : 'Questions'})`}
                 </button>
               </form>
+
+              {/* Manage Live Quizzes & Fix Answer Key + Regenerate Points */}
+              <div className="rounded-xl p-5 bg-[#FFF07C]/25 border border-[#0A0A0A]/10 flex flex-col gap-3.5 mt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="-rotate-1 inline-block px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold mb-1">
+                      Fix Live Quiz Answers &amp; Points
+                    </span>
+                    <p className="text-xs text-[#222222]/70 font-medium">
+                      Update any question&apos;s correct option &amp; recalculate student scores
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={loadExistingQuizzes}
+                    disabled={loadingExistingQuizzes}
+                    className="px-3.5 py-1.5 rounded-full bg-white/85 hover:bg-white text-[#0A0A0A] text-xs font-semibold cursor-pointer transition-colors"
+                  >
+                    {loadingExistingQuizzes ? 'Loading...' : 'Refresh'}
+                  </button>
+                </div>
+
+                {existingQuizzes.length === 0 ? (
+                  <p className="text-xs text-[#222222]/60 text-center py-4">No quizzes found.</p>
+                ) : (
+                  <div className="flex flex-col gap-2.5">
+                    {existingQuizzes.map(qz => {
+                      const isEditing = editingQuizId === qz.id
+                      return (
+                        <div key={qz.id} className="rounded-xl bg-white/90 p-3.5 flex flex-col gap-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-[#0A0A0A] truncate">{qz.title}</div>
+                              <div className="text-[11px] text-[#222222]/60">
+                                {new Date(qz.created_at).toLocaleString()}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditQuiz(qz.id)}
+                              className="px-3.5 py-1.5 rounded-full bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white text-xs font-bold cursor-pointer shrink-0 transition-colors"
+                            >
+                              {isEditing ? 'Close' : 'Edit Answers'}
+                            </button>
+                          </div>
+
+                          {isEditing && (
+                            <div className="border-t border-[#0A0A0A]/10 pt-3 flex flex-col gap-3">
+                              {loadingEditQuestions ? (
+                                <div className="py-4 flex items-center justify-center gap-2 text-xs text-[#222222]/60">
+                                  <Loader2 className="w-4 h-4 animate-spin" /> Loading questions...
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex flex-col gap-2.5 max-h-96 overflow-y-auto pr-1">
+                                    {editingQuestions.map((eq, idx) => (
+                                      <div key={eq.id} className="rounded-xl bg-[#f5f5f5] p-3 flex flex-col gap-2">
+                                        <div className="flex items-start justify-between gap-2">
+                                          <p className="text-xs font-semibold text-[#0A0A0A]">
+                                            <span className="inline-block mr-1.5 px-2 py-0.5 rounded-full bg-[#0A0A0A] text-white text-[10px] font-bold">
+                                              Q{idx + 1}
+                                            </span>
+                                            {eq.question_text}
+                                          </p>
+                                          <span className="shrink-0 px-2 py-0.5 rounded-full bg-[#439775]/20 text-[#2c6e53] text-[10px] font-bold">
+                                            {String.fromCharCode(65 + eq.correct_option)}
+                                          </span>
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                          {eq.options.map((optText, oIdx) => {
+                                            const active = eq.correct_option === oIdx
+                                            return (
+                                              <button
+                                                key={oIdx}
+                                                type="button"
+                                                onClick={() =>
+                                                  setEditingQuestions(prev =>
+                                                    prev.map(item =>
+                                                      item.id === eq.id
+                                                        ? { ...item, correct_option: oIdx }
+                                                        : item
+                                                    )
+                                                  )
+                                                }
+                                                className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs cursor-pointer transition-all border ${
+                                                  active
+                                                    ? 'bg-[#439775]/15 border-[#439775] text-[#0A0A0A] font-semibold'
+                                                    : 'bg-white border-transparent hover:border-[#0A0A0A]/15 text-[#222222]'
+                                                }`}
+                                              >
+                                                <span
+                                                  className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-bold shrink-0 ${
+                                                    active
+                                                      ? 'bg-[#439775] text-white'
+                                                      : 'bg-[#efefef] text-[#0A0A0A]'
+                                                  }`}
+                                                >
+                                                  {active ? <Check className="w-3 h-3" /> : String.fromCharCode(65 + oIdx)}
+                                                </span>
+                                                <span className="truncate flex-1">{optText}</span>
+                                              </button>
+                                            )
+                                          })}
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    disabled={savingRegrade}
+                                    onClick={handleSaveAnswersAndRegrade}
+                                    className="w-full py-2.5 rounded-full font-bold text-xs bg-[#439775] hover:opacity-95 text-white cursor-pointer disabled:opacity-40 transition-opacity"
+                                  >
+                                    {savingRegrade
+                                      ? 'Saving & Regenerating Points...'
+                                      : 'Save Answers & Regenerate Points'}
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
             </motion.div>
           )}
 
@@ -1044,7 +1281,23 @@ export default function AdminDashboard() {
               </form>
 
               <div className="flex flex-col gap-3 mt-2">
-                <h4 className="text-xs uppercase font-bold text-[#222222]/60">Recent Broadcasts</h4>
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs uppercase font-bold text-[#222222]/60">Recent Broadcasts</h4>
+                  {recentMsgs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => refreshBroadcastReactions(recentMsgs.map(m => m.id), profile?.id)}
+                      className="text-[11px] font-semibold text-[#454ADE] hover:underline cursor-pointer"
+                    >
+                      Refresh Reactions
+                    </button>
+                  )}
+                </div>
+                {reactionsFallback && (
+                  <div className="rounded-xl px-4 py-2.5 bg-[#FFF07C]/50 border border-[#0A0A0A]/10 text-[11px] font-semibold text-[#0A0A0A]">
+                    Shared reactions sync karne ke liye Supabase SQL Editor mein <code className="font-mono">007_community_reactions.sql</code> run karo — abhi sirf local device reactions dikh rahe hain.
+                  </div>
+                )}
                 {recentMsgs.map((m, idx) => (
                   <CommunityMessageCard
                     key={m.id}

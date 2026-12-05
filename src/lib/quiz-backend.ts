@@ -219,3 +219,24 @@ export async function deleteStudentAccount(studentId: string): Promise<void> {
     throw new Error('Delete blocked by database policy. Run migration 008_admin_delete_policies.sql in Supabase.')
   }
 }
+
+/**
+ * Admin-only: Recalculate attempts.score and profiles.total_score for a quiz after fixing answer keys.
+ */
+export async function regradeQuizAttempts(quizId: string): Promise<{
+  success: boolean
+  quiz_id: string
+  attempts_regraded: number
+  students_updated: number
+}> {
+  const { data, error } = await supabase.rpc('admin_regrade_quiz', {
+    p_quiz_id: quizId,
+  })
+  if (error) throw error
+  return data as {
+    success: boolean
+    quiz_id: string
+    attempts_regraded: number
+    students_updated: number
+  }
+}

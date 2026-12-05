@@ -21,6 +21,7 @@ import BottomNavBar, { type NavItem } from '@/components/ui/bottom-nav-bar'
 import { AlertCard } from '@/components/ui/card-8'
 import { ColorfulBentoGrid } from '@/components/ui/colorful-bento-grid'
 import { CommunityMessageCard } from '@/components/CommunityMessageCard'
+import { SnowfallOverlay } from '@/components/ui/snowfall-overlay'
 import {
   fetchCommunityReactions,
   toggleCommunityReaction,
@@ -250,7 +251,8 @@ export default function StudentDashboard() {
         setUnreadCount(unread.length)
         const reactRes = await fetchCommunityReactions(
           initialMsgs.map(m => m.id),
-          user.id
+          user.id,
+          currentProf.name
         )
         setReactionsMap(reactRes.map)
       }
@@ -304,7 +306,8 @@ export default function StudentDashboard() {
       const latest = list[0]
       const reactRes = await fetchCommunityReactions(
         list.map(m => m.id),
-        studentId
+        studentId,
+        profile?.name
       )
       setReactionsMap(reactRes.map)
 
@@ -325,15 +328,17 @@ export default function StudentDashboard() {
     } else {
       setUnreadCount(0)
     }
-  }, [])
+  }, [profile?.name])
 
   const handleToggleReaction = useCallback(
     async (messageId: string, emoji: string, currentlyReacted: boolean) => {
       if (!profile?.id) return
-      setReactionsMap(prev => applyOptimisticReaction(prev, messageId, emoji, currentlyReacted))
-      await toggleCommunityReaction(messageId, profile.id, emoji, currentlyReacted)
+      setReactionsMap(prev =>
+        applyOptimisticReaction(prev, messageId, emoji, currentlyReacted, profile.id, profile.name)
+      )
+      await toggleCommunityReaction(messageId, profile.id, emoji, currentlyReacted, profile.name)
     },
-    [profile?.id]
+    [profile?.id, profile?.name]
   )
 
   // Refresh quizzes/schedule or leaderboard when switching tabs, plus 30s poll for quiz window
@@ -877,8 +882,13 @@ export default function StudentDashboard() {
         )}
       </AnimatePresence>
 
+      {/* Subtle Snowfall around Student Home Page (non-blocking, visible over white bg without hiding text) */}
+      {currentTab === 'home' && (
+        <SnowfallOverlay variant="light" className="fixed z-20" />
+      )}
+
       {/* 3. Main Content: Mobile responsive, Desktop wide */}
-      <main className="flex-1 w-full max-w-lg md:max-w-5xl lg:max-w-6xl mx-auto px-3 sm:px-4 md:px-8 py-4 sm:py-6 pb-24 md:pb-12">
+      <main className="relative z-10 flex-1 w-full max-w-lg md:max-w-5xl lg:max-w-6xl mx-auto px-3 sm:px-4 md:px-8 py-4 sm:py-6 pb-24 md:pb-12">
         <AnimatePresence mode="wait">
           
           {/* TAB 1: HOME */}

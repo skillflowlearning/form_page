@@ -54,25 +54,30 @@ export function CommunityMessageCard({
   deleting = false,
 }: CommunityMessageCardProps) {
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [reactorsOpen, setReactorsOpen] = useState(false)
   const [copiedLinks, setCopiedLinks] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [burstByEmoji, setBurstByEmoji] = useState<Record<string, BurstParticle[]>>({})
   const [poppingEmoji, setPoppingEmoji] = useState<string | null>(null)
   const pickerWrapRef = useRef<HTMLDivElement | null>(null)
+  const reactorsWrapRef = useRef<HTMLDivElement | null>(null)
 
   const segments = parseMessageSegments(message)
   const links = extractUrlsFromText(message)
 
   useEffect(() => {
-    if (!pickerOpen) return
+    if (!pickerOpen && !reactorsOpen) return
     const onDocPointerDown = (e: MouseEvent) => {
-      if (pickerWrapRef.current && !pickerWrapRef.current.contains(e.target as Node)) {
+      if (pickerOpen && pickerWrapRef.current && !pickerWrapRef.current.contains(e.target as Node)) {
         setPickerOpen(false)
+      }
+      if (reactorsOpen && reactorsWrapRef.current && !reactorsWrapRef.current.contains(e.target as Node)) {
+        setReactorsOpen(false)
       }
     }
     document.addEventListener('mousedown', onDocPointerDown)
     return () => document.removeEventListener('mousedown', onDocPointerDown)
-  }, [pickerOpen])
+  }, [pickerOpen, reactorsOpen])
 
   const reactionMap = new Map<string, EmojiCount>(
     reactions.map(r => [r.emoji, r])
@@ -344,12 +349,57 @@ export function CommunityMessageCard({
           })}
         </div>
 
-        {/* Right Side: Total Reaction Count + Compact Link Count & Copy Button */}
+        {/* Right Side: Clickable Reactors Count (opens names) + Compact Link Count & Copy Button */}
         <div className="flex items-center gap-2 ml-auto">
           {totalReactions > 0 && (
-            <span className="text-[11px] font-semibold text-[#222222]/60 tabular-nums">
-              {totalReactions} {totalReactions === 1 ? 'react' : 'reacts'}
-            </span>
+            <div ref={reactorsWrapRef} className="relative inline-flex">
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.94 }}
+                onClick={() => setReactorsOpen(prev => !prev)}
+                title="Tap to see who reacted"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-bold tabular-nums shadow-2xs cursor-pointer transition-colors ${
+                  reactorsOpen
+                    ? 'bg-[#0A0A0A] text-white border-[#0A0A0A]'
+                    : 'bg-white/90 hover:bg-white text-[#0A0A0A] border-[#0A0A0A]/12'
+                }`}
+              >
+                <span>{totalReactions}</span>
+                <span className={reactorsOpen ? 'text-white/80 font-semibold' : 'text-[#222222]/65 font-semibold'}>
+                  reacted
+                </span>
+              </motion.button>
+
+              <AnimatePresence>
+                {reactorsOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.9, y: 6 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.9, y: 6 }}
+                    transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+                    className="absolute bottom-full right-0 mb-2 z-30 w-56 rounded-2xl bg-white shadow-[0_12px_32px_rgba(10,10,10,0.18)] border border-[#0A0A0A]/10 p-3 flex flex-col gap-2"
+                  >
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#222222]/55 border-b border-[#0A0A0A]/8 pb-1.5 flex items-center justify-between">
+                      <span>Reacted by</span>
+                      <span className="text-[#0A0A0A]">{totalReactions}</span>
+                    </div>
+                    <div className="flex flex-col gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+                      {visibleCountPills.flatMap(item =>
+                        item.reactors.map((reactor, rIdx) => (
+                          <div
+                            key={`${item.emoji}-${reactor.userId}-${rIdx}`}
+                            className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-[#f6f6f6] text-xs"
+                          >
+                            <span className="font-semibold text-[#0A0A0A] truncate">{reactor.name}</span>
+                            <span className="text-sm leading-none shrink-0">{item.emoji}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
           )}
 
           {links.length > 0 && (
