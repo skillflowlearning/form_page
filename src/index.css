@@ -85,6 +85,27 @@
   animation: fadeOutLabel 2.5s ease-in-out forwards;
 }
 
+@keyframes skillflowSnowFall {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+    opacity: 0;
+  }
+  10% {
+    opacity: var(--snow-opacity, 0.7);
+  }
+  50% {
+    transform: translate3d(var(--snow-drift, 14px), 52vh, 0) rotate(120deg);
+    opacity: var(--snow-opacity, 0.7);
+  }
+  90% {
+    opacity: var(--snow-opacity, 0.7);
+  }
+  100% {
+    transform: translate3d(calc(var(--snow-drift, 14px) * -0.5), 110vh, 0) rotate(240deg);
+    opacity: 0;
+  }
+}
+
 body {
   margin: 0;
   padding: 0;

@@ -105,7 +105,7 @@ export default function SkillFlowLanding() {
           style={{ transformOrigin: 'bottom left' }}
         >
           {/* Subtle winter snow around Home Hero (behind text/buttons) */}
-          <SnowfallOverlay variant="dark" className="absolute z-[5]" />
+          <SnowfallOverlay variant="dark" className="absolute z-[15]" />
 
           {/* Top Navbar */}
           <header className="w-full flex items-center justify-between z-30 pt-1">

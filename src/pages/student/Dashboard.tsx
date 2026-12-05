@@ -884,7 +884,7 @@ export default function StudentDashboard() {
 
       {/* Subtle Snowfall around Student Home Page (non-blocking, visible over white bg without hiding text) */}
       {currentTab === 'home' && (
-        <SnowfallOverlay variant="light" className="fixed z-20" />
+        <SnowfallOverlay variant="light" className="fixed z-30" />
       )}
 
       {/* 3. Main Content: Mobile responsive, Desktop wide */}
