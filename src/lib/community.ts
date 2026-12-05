@@ -1,6 +1,6 @@
 import { supabase } from '@/lib/supabase'
 
-export const REACTION_EMOJIS = ['❤️', '🔥', '👏', '👍', '🚀'] as const
+export const REACTION_EMOJIS = ['❤️', '🔥', '👍', '👎', '👏', '🚀'] as const
 
 export interface ReactionRecord {
   id?: string
