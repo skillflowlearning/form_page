@@ -14,7 +14,7 @@ import {
   Home, Zap, MessageSquare, Settings, Users, 
   UserPlus, LogOut, Loader2, CheckCircle2, AlertCircle,
   Plus, Trash2, Clock, Trophy, ChevronDown, ChevronUp,
-  Sparkles, ClipboardPaste, Check, RotateCcw, Search, X
+  Sparkles, ClipboardPaste, Check, RotateCcw, Search, X, GraduationCap
 } from 'lucide-react'
 import { parsePastedQuestions, type ParsedQuestion } from '@/lib/question-parser'
 import { CommunityMessageCard } from '@/components/CommunityMessageCard'
@@ -1382,7 +1382,7 @@ export default function AdminDashboard() {
                   <Search className="w-4 h-4 text-[#222222]/45 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
-                    placeholder="Search student by name or email..."
+                    placeholder="Search student by name, email, or college..."
                     value={studentSearch}
                     onChange={e => setStudentSearch(e.target.value)}
                     className="w-full bg-white rounded-xl pl-10 pr-9 py-2.5 text-xs sm:text-sm text-[#0A0A0A] placeholder-[#222222]/45 outline-none focus:ring-2 focus:ring-[#454ADE]"
@@ -1408,7 +1408,8 @@ export default function AdminDashboard() {
                     s =>
                       !query ||
                       s.name.toLowerCase().includes(query) ||
-                      s.email.toLowerCase().includes(query)
+                      s.email.toLowerCase().includes(query) ||
+                      (s.college || '').toLowerCase().includes(query)
                   )
                   if (filtered.length === 0) {
                     return (
@@ -1430,6 +1431,26 @@ export default function AdminDashboard() {
                             <div className="min-w-0">
                               <div className="text-sm font-bold text-[#0A0A0A] truncate">{student.name}</div>
                               <div className="text-xs text-[#222222]/60 truncate">{student.email}</div>
+                              {(student.college || student.age || student.phone) && (
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                  {student.college && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#454ADE]/12 text-[#454ADE] text-[10px] font-semibold">
+                                      <GraduationCap className="w-3 h-3" />
+                                      {student.college}
+                                    </span>
+                                  )}
+                                  {Boolean(student.age) && (
+                                    <span className="px-2 py-0.5 rounded-full bg-[#f0f0f0] text-[#222222]/75 text-[10px] font-semibold">
+                                      Age: {student.age}
+                                    </span>
+                                  )}
+                                  {student.phone && (
+                                    <span className="px-2 py-0.5 rounded-full bg-[#439775]/12 text-[#2c6e53] text-[10px] font-semibold">
+                                      {student.phone}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </div>
 
                             <div className="flex items-center gap-2 shrink-0">
@@ -1524,7 +1545,7 @@ export default function AdminDashboard() {
                   <Search className="w-4 h-4 text-[#222222]/45 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
-                    placeholder="Search student by name or email..."
+                    placeholder="Search student by name, email, or college..."
                     value={studentSearch}
                     onChange={e => setStudentSearch(e.target.value)}
                     className="w-full bg-white/90 rounded-xl pl-10 pr-9 py-2.5 text-xs sm:text-sm text-[#0A0A0A] placeholder-[#222222]/45 outline-none focus:ring-2 focus:ring-[#439775]"
@@ -1550,7 +1571,8 @@ export default function AdminDashboard() {
                     s =>
                       !query ||
                       s.name.toLowerCase().includes(query) ||
-                      s.email.toLowerCase().includes(query)
+                      s.email.toLowerCase().includes(query) ||
+                      (s.college || '').toLowerCase().includes(query)
                   )
                   if (filteredStudents.length === 0) {
                     return (
@@ -1591,6 +1613,26 @@ export default function AdminDashboard() {
                                 )}
                               </div>
                               <p className="text-xs text-[#222222]/60 truncate">{student.email}</p>
+                              {(student.college || student.age || student.phone) && (
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                  {student.college && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#454ADE]/12 text-[#454ADE] text-[10px] font-semibold">
+                                      <GraduationCap className="w-3 h-3" />
+                                      {student.college}
+                                    </span>
+                                  )}
+                                  {Boolean(student.age) && (
+                                    <span className="px-2 py-0.5 rounded-full bg-[#f0f0f0] text-[#222222]/75 text-[10px] font-semibold">
+                                      Age: {student.age}
+                                    </span>
+                                  )}
+                                  {student.phone && (
+                                    <span className="px-2 py-0.5 rounded-full bg-[#439775]/12 text-[#2c6e53] text-[10px] font-semibold">
+                                      {student.phone}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2 shrink-0 mt-1 sm:mt-0">

@@ -151,6 +151,9 @@ export interface StudentWithScores {
   id: string
   name: string
   email: string
+  college?: string
+  age?: number | null
+  phone?: string
   total_score: number
   bonus_total: number
   claimed_reasons: string[]
@@ -177,16 +180,35 @@ export async function awardBonusPoints(
  * Admin-only: Get all students with their total_score, total bonus_points, and claimed reasons.
  */
 export async function getAllStudentsWithScores(): Promise<StudentWithScores[]> {
-  const { data, error } = await supabase.rpc('get_all_students_with_scores')
+  const [{ data, error }, { data: profileExtras }] = await Promise.all([
+    supabase.rpc('get_all_students_with_scores'),
+    supabase.from('profiles').select('id, college, age, phone').eq('role', 'student'),
+  ])
   if (error) throw error
-  return (data || []).map((row: any) => ({
-    id: row.id,
-    name: row.name || 'Student',
-    email: row.email || '',
-    total_score: Number(row.total_score ?? 0),
-    bonus_total: Number(row.bonus_total ?? 0),
-    claimed_reasons: Array.isArray(row.claimed_reasons) ? row.claimed_reasons : [],
-  }))
+
+  const extrasMap = new Map<string, { college?: string; age?: number | null; phone?: string }>()
+  for (const p of profileExtras || []) {
+    extrasMap.set(p.id, {
+      college: p.college || '',
+      age: p.age ?? null,
+      phone: p.phone || '',
+    })
+  }
+
+  return (data || []).map((row: any) => {
+    const extra = extrasMap.get(row.id)
+    return {
+      id: row.id,
+      name: row.name || 'Student',
+      email: row.email || '',
+      college: extra?.college || '',
+      age: extra?.age ?? null,
+      phone: extra?.phone || '',
+      total_score: Number(row.total_score ?? 0),
+      bonus_total: Number(row.bonus_total ?? 0),
+      claimed_reasons: Array.isArray(row.claimed_reasons) ? row.claimed_reasons : [],
+    }
+  })
 }
 
 /**
