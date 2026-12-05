@@ -188,3 +188,34 @@ export async function getAllStudentsWithScores(): Promise<StudentWithScores[]> {
     claimed_reasons: Array.isArray(row.claimed_reasons) ? row.claimed_reasons : [],
   }))
 }
+
+/**
+ * Admin-only: Delete a student user (uses admin_delete_student RPC, with profiles DELETE fallback).
+ */
+export async function deleteStudentAccount(studentId: string): Promise<void> {
+  const { error: rpcError } = await supabase.rpc('admin_delete_student', {
+    p_student_id: studentId,
+  })
+
+  if (!rpcError) return
+
+  const isMissingRpc =
+    rpcError.code === 'PGRST202' ||
+    rpcError.code === '42883' ||
+    rpcError.message?.toLowerCase().includes('admin_delete_student')
+
+  if (!isMissingRpc) {
+    throw rpcError
+  }
+
+  const { data: deletedRows, error: delError } = await supabase
+    .from('profiles')
+    .delete()
+    .eq('id', studentId)
+    .select('id')
+
+  if (delError) throw delError
+  if (!deletedRows || deletedRows.length === 0) {
+    throw new Error('Delete blocked by database policy. Run migration 008_admin_delete_policies.sql in Supabase.')
+  }
+}

@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Copy, Check, Link2, SmilePlus } from 'lucide-react'
+import { Copy, Check, Link2, SmilePlus, Trash2, Loader2 } from 'lucide-react'
 import {
   REACTION_EMOJIS,
   parseMessageSegments,
@@ -28,6 +28,8 @@ interface CommunityMessageCardProps {
   reactions?: EmojiCount[]
   canReact?: boolean
   onToggleReaction?: (messageId: string, emoji: string, currentlyReacted: boolean) => void
+  onDelete?: (messageId: string) => void
+  deleting?: boolean
 }
 
 const BURST_OFFSETS = [
@@ -48,9 +50,12 @@ export function CommunityMessageCard({
   reactions = [],
   canReact = true,
   onToggleReaction,
+  onDelete,
+  deleting = false,
 }: CommunityMessageCardProps) {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [copiedLinks, setCopiedLinks] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [burstByEmoji, setBurstByEmoji] = useState<Record<string, BurstParticle[]>>({})
   const [poppingEmoji, setPoppingEmoji] = useState<string | null>(null)
   const pickerWrapRef = useRef<HTMLDivElement | null>(null)
@@ -144,14 +149,49 @@ export function CommunityMessageCard({
             </motion.span>
           )}
         </div>
-        <span className="text-xs font-medium text-[#222222]/60 shrink-0">
-          {new Date(createdAt).toLocaleString([], {
-            month: 'short',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit',
-          })}
-        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-xs font-medium text-[#222222]/60 shrink-0">
+            {new Date(createdAt).toLocaleString([], {
+              month: 'short',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            })}
+          </span>
+
+          {onDelete && (
+            confirmDelete ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => onDelete(id)}
+                  className="px-2.5 py-1 rounded-full bg-[#FF0F67] hover:opacity-90 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                >
+                  {deleting ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Confirm'}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setConfirmDelete(false)}
+                  className="px-2 py-1 rounded-full bg-white/85 hover:bg-white text-[#0A0A0A] text-[10px] font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                title="Delete broadcast"
+                aria-label="Delete broadcast"
+                className="w-7 h-7 rounded-full bg-white/80 hover:bg-[#FF0F67]/15 text-[#FF0F67] flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )
+          )}
+        </div>
       </div>
 
       {/* Message Body with Clickable Links */}
