@@ -21,7 +21,6 @@ import {
   X,
 } from 'lucide-react';
 import ContactWithGlobe from '@/components/ui/contact-with-globe';
-import { SnowfallOverlay } from '@/components/ui/snowfall-overlay';
 
 export default function SkillFlowLanding() {
   const navigate = useNavigate();
@@ -104,9 +103,6 @@ export default function SkillFlowLanding() {
           className="flow-art-container relative flex min-h-screen w-full flex-col justify-between px-[4vw] pt-[clamp(2rem,8vw,4vw)] pb-[4vw] will-change-transform overflow-hidden"
           style={{ transformOrigin: 'bottom left' }}
         >
-          {/* Subtle winter snow around Home Hero (behind text/buttons) */}
-          <SnowfallOverlay variant="dark" className="absolute z-[15]" />
-
           {/* Top Navbar */}
           <header className="w-full flex items-center justify-between z-30 pt-1">
             <a href="https://skillflowlearn.com/" className="inline-flex items-center transition-transform hover:scale-105 shrink-0">
