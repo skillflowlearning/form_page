@@ -21,6 +21,11 @@ import BottomNavBar, { type NavItem } from '@/components/ui/bottom-nav-bar'
 import { AlertCard } from '@/components/ui/card-8'
 import { ColorfulBentoGrid } from '@/components/ui/colorful-bento-grid'
 import { CommunityMessageCard } from '@/components/CommunityMessageCard'
+import { QuizEndPopup } from '@/components/QuizEndPopup'
+import {
+  fetchTodayQuizEndPopup,
+  type QuizEndPopupConfig,
+} from '@/lib/quiz-end-popup'
 import {
   fetchCommunityReactions,
   toggleCommunityReaction,
@@ -116,6 +121,8 @@ export default function StudentDashboard() {
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({})
   const [quizScreen, setQuizScreen] = useState<'list' | 'quiz' | 'result'>('list')
   const [quizResult, setQuizResult] = useState<QuizResultData | null>(null)
+  const [quizEndPopup, setQuizEndPopup] = useState<QuizEndPopupConfig | null>(null)
+  const [showQuizEndPopup, setShowQuizEndPopup] = useState(false)
   const [submittingQuiz, setSubmittingQuiz] = useState(false)
   const [timeLeft, setTimeLeft] = useState<number>(0)
   const submittingRef = useRef(false)
@@ -597,6 +604,17 @@ export default function StudentDashboard() {
         })
       }
       setQuizScreen('result')
+
+      const popupSeenKey = `quiz_end_popup_shown_${activeQuiz.id}_${profile.id}`
+      const alreadyShown = localStorage.getItem(popupSeenKey) === 'true'
+      if (!alreadyShown) {
+        const popupRes = await fetchTodayQuizEndPopup().catch(() => null)
+        if (popupRes?.config && popupRes.config.is_active && popupRes.config.message.trim()) {
+          localStorage.setItem(popupSeenKey, 'true')
+          setQuizEndPopup(popupRes.config)
+          setShowQuizEndPopup(true)
+        }
+      }
     } catch (err: any) {
       setSubmittingQuiz(false)
       submittingRef.current = false
@@ -842,6 +860,15 @@ export default function StudentDashboard() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* Post-Quiz Admin Popup (macOS/iOS style, opens once after exam ends) */}
+      <QuizEndPopup
+        isOpen={showQuizEndPopup && Boolean(quizEndPopup)}
+        title={quizEndPopup?.title}
+        message={quizEndPopup?.message || ''}
+        linkUrl={quizEndPopup?.link_url}
+        onClose={() => setShowQuizEndPopup(false)}
+      />
 
       {/* 2. Top Header Bar (Desktop) */}
       <header className="hidden md:flex w-full border-b border-[#0A0A0A]/10 bg-white/90 backdrop-blur-xl sticky top-0 z-40 px-8 py-3 items-center justify-between gap-2">

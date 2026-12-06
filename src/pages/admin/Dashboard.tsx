@@ -14,16 +14,24 @@ import {
   Home, Zap, MessageSquare, Settings, Users, 
   UserPlus, LogOut, Loader2, CheckCircle2, AlertCircle,
   Plus, Trash2, Clock, Trophy, ChevronDown, ChevronUp,
-  Sparkles, ClipboardPaste, Check, RotateCcw, Search, X, GraduationCap
+  Sparkles, ClipboardPaste, Check, RotateCcw, Search, X, GraduationCap,
+  Link2, Eye
 } from 'lucide-react'
 import { parsePastedQuestions, type ParsedQuestion } from '@/lib/question-parser'
 import { CommunityMessageCard } from '@/components/CommunityMessageCard'
+import { QuizEndPopup } from '@/components/QuizEndPopup'
 import {
   fetchCommunityReactions,
   toggleCommunityReaction,
   applyOptimisticReaction,
   type ReactionsByMessage,
 } from '@/lib/community'
+import {
+  fetchTodayQuizEndPopup,
+  saveTodayQuizEndPopup,
+  clearTodayQuizEndPopup,
+  getISTDateString,
+} from '@/lib/quiz-end-popup'
 import BottomNavBar, { type NavItem } from '@/components/ui/bottom-nav-bar'
 
 type AdminTab = 'overview' | 'quizzes' | 'broadcast' | 'users' | 'settings'
@@ -94,6 +102,14 @@ export default function AdminDashboard() {
   const [reactionsFallback, setReactionsFallback] = useState(false)
   const [deletingMsgId, setDeletingMsgId] = useState<string | null>(null)
 
+  // Daily Post-Quiz End Popup
+  const [popupTitle, setPopupTitle] = useState('Reminder')
+  const [popupMessage, setPopupMessage] = useState('')
+  const [popupLinkUrl, setPopupLinkUrl] = useState('')
+  const [savingPopup, setSavingPopup] = useState(false)
+  const [popupFallback, setPopupFallback] = useState(false)
+  const [showPopupPreview, setShowPopupPreview] = useState(false)
+
   // User Management Quick Actions & All Students Bonus Points
   const [targetEmail, setTargetEmail] = useState('')
   const [userActionLoading, setUserActionLoading] = useState(false)
@@ -138,12 +154,13 @@ export default function AdminDashboard() {
 
       setProfile(prof || { id: user.id, email: user.email, name: 'Admin', role: 'admin' })
 
-      // Fetch Stats & Leaderboard
-      const [{ count: studentCount }, { count: quizCount }, lbData, { data: msgs }] = await Promise.all([
+      // Fetch Stats & Leaderboard + Daily Post-Quiz Popup
+      const [{ count: studentCount }, { count: quizCount }, lbData, { data: msgs }, popupRes] = await Promise.all([
         supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('role', 'student'),
         supabase.from('quizzes').select('*', { count: 'exact', head: true }),
         getLeaderboard(),
         supabase.from('community_messages').select('*').order('created_at', { ascending: false }).limit(10),
+        fetchTodayQuizEndPopup().catch(() => ({ config: null, usingFallback: false })),
       ])
 
       setStats({ students: studentCount || 0, quizzes: quizCount || 0 })
@@ -151,6 +168,12 @@ export default function AdminDashboard() {
       setAllRanked(lbData.allRanked)
       const msgsList = msgs || []
       setRecentMsgs(msgsList)
+      if (popupRes?.config) {
+        setPopupTitle(popupRes.config.title || 'Reminder')
+        setPopupMessage(popupRes.config.message || '')
+        setPopupLinkUrl(popupRes.config.link_url || '')
+      }
+      setPopupFallback(Boolean(popupRes?.usingFallback))
       if (msgsList.length > 0) {
         const reactRes = await fetchCommunityReactions(
           msgsList.map((m: any) => m.id),
@@ -546,6 +569,48 @@ export default function AdminDashboard() {
       showToast('error', err?.message || 'Failed to delete broadcast.')
     } finally {
       setDeletingMsgId(null)
+    }
+  }
+
+  // Save Daily Post-Quiz End Popup
+  const handleSaveQuizEndPopup = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSavingPopup(true)
+    try {
+      const res = await saveTodayQuizEndPopup({
+        title: popupTitle,
+        message: popupMessage,
+        link_url: popupLinkUrl,
+        userId: profile?.id,
+      })
+      setPopupLinkUrl(res.config?.link_url || '')
+      setPopupFallback(res.usingFallback)
+      showToast(
+        'success',
+        res.config
+          ? "Today's post-quiz popup saved! Students will see it once when their exam ends."
+          : 'No message set for today — no popup will show after exam.'
+      )
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to save post-quiz popup.')
+    } finally {
+      setSavingPopup(false)
+    }
+  }
+
+  const handleClearQuizEndPopup = async () => {
+    setSavingPopup(true)
+    try {
+      const res = await clearTodayQuizEndPopup()
+      setPopupTitle('Reminder')
+      setPopupMessage('')
+      setPopupLinkUrl('')
+      setPopupFallback(res.usingFallback)
+      showToast('success', "Today's post-quiz popup cleared. No popup will show after exam.")
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to clear popup.')
+    } finally {
+      setSavingPopup(false)
     }
   }
 
@@ -1256,68 +1321,188 @@ export default function AdminDashboard() {
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
-              className="flex flex-col gap-5 max-w-2xl mx-auto"
+              className="flex flex-col gap-5 max-w-5xl mx-auto"
             >
               <div>
-                <h2 className="text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">Broadcast Announcement</h2>
-                <p className="text-xs text-[#222222]/60 mt-1">Post updates to student community feed</p>
+                <h2 className="text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">Broadcast &amp; Exam End Popup</h2>
+                <p className="text-xs text-[#222222]/60 mt-1">
+                  Send community announcements or set today&apos;s post-quiz popup message for students
+                </p>
               </div>
 
-              <form onSubmit={handleBroadcast} className="flex flex-col gap-3 rounded-xl p-5 bg-[#454ADE]/15">
-                <textarea
-                  rows={3}
-                  className="w-full bg-white rounded-xl p-4 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE] resize-none"
-                  placeholder="Type an announcement to broadcast..."
-                  value={broadcastMsg}
-                  onChange={e => setBroadcastMsg(e.target.value)}
-                />
-                <button
-                  type="submit"
-                  disabled={broadcasting || !broadcastMsg.trim()}
-                  className="py-3 rounded-full font-semibold text-sm bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer disabled:opacity-40 transition-colors"
-                >
-                  {broadcasting ? 'Posting...' : 'Send Broadcast'}
-                </button>
-              </form>
-
-              <div className="flex flex-col gap-3 mt-2">
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-xs uppercase font-bold text-[#222222]/60">Recent Broadcasts</h4>
-                  {recentMsgs.length > 0 && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                {/* Left Column: Broadcast Announcement + Recent Feed */}
+                <div className="lg:col-span-7 flex flex-col gap-5">
+                  <form onSubmit={handleBroadcast} className="flex flex-col gap-3 rounded-xl p-5 bg-[#454ADE]/15">
+                    <textarea
+                      rows={3}
+                      className="w-full bg-white rounded-xl p-4 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE] resize-none"
+                      placeholder="Type an announcement to broadcast..."
+                      value={broadcastMsg}
+                      onChange={e => setBroadcastMsg(e.target.value)}
+                    />
                     <button
-                      type="button"
-                      onClick={() => refreshBroadcastReactions(recentMsgs.map(m => m.id), profile?.id)}
-                      className="text-[11px] font-semibold text-[#454ADE] hover:underline cursor-pointer"
+                      type="submit"
+                      disabled={broadcasting || !broadcastMsg.trim()}
+                      className="py-3 rounded-full font-semibold text-sm bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer disabled:opacity-40 transition-colors"
                     >
-                      Refresh Reactions
+                      {broadcasting ? 'Posting...' : 'Send Broadcast'}
                     </button>
-                  )}
-                </div>
-                {reactionsFallback && (
-                  <div className="rounded-xl px-4 py-2.5 bg-[#FFF07C]/50 border border-[#0A0A0A]/10 text-[11px] font-semibold text-[#0A0A0A]">
-                    Shared reactions sync karne ke liye Supabase SQL Editor mein <code className="font-mono">007_community_reactions.sql</code> run karo — abhi sirf local device reactions dikh rahe hain.
+                  </form>
+
+                  <div className="flex flex-col gap-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-xs uppercase font-bold text-[#222222]/60">Recent Broadcasts</h4>
+                      {recentMsgs.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => refreshBroadcastReactions(recentMsgs.map(m => m.id), profile?.id)}
+                          className="text-[11px] font-semibold text-[#454ADE] hover:underline cursor-pointer"
+                        >
+                          Refresh Reactions
+                        </button>
+                      )}
+                    </div>
+                    {reactionsFallback && (
+                      <div className="rounded-xl px-4 py-2.5 bg-[#FFF07C]/50 border border-[#0A0A0A]/10 text-[11px] font-semibold text-[#0A0A0A]">
+                        Shared reactions sync karne ke liye Supabase SQL Editor mein <code className="font-mono">007_community_reactions.sql</code> run karo — abhi sirf local device reactions dikh rahe hain.
+                      </div>
+                    )}
+                    {recentMsgs.map((m, idx) => (
+                      <CommunityMessageCard
+                        key={m.id}
+                        id={m.id}
+                        message={m.message}
+                        createdAt={m.created_at}
+                        bgClass={idx % 2 === 0 ? 'bg-[#FFF07C]/25' : 'bg-[#f0f0f0]'}
+                        reactions={broadcastReactions[m.id] || []}
+                        canReact={Boolean(profile?.id)}
+                        onToggleReaction={handleAdminToggleReaction}
+                        onDelete={handleDeleteBroadcast}
+                        deleting={deletingMsgId === m.id}
+                      />
+                    ))}
+                    {recentMsgs.length === 0 && (
+                      <p className="text-xs text-[#222222]/55 text-center py-6 bg-[#f0f0f0] rounded-xl">
+                        No broadcasts yet.
+                      </p>
+                    )}
                   </div>
-                )}
-                {recentMsgs.map((m, idx) => (
-                  <CommunityMessageCard
-                    key={m.id}
-                    id={m.id}
-                    message={m.message}
-                    createdAt={m.created_at}
-                    bgClass={idx % 2 === 0 ? 'bg-[#FFF07C]/25' : 'bg-[#f0f0f0]'}
-                    reactions={broadcastReactions[m.id] || []}
-                    canReact={Boolean(profile?.id)}
-                    onToggleReaction={handleAdminToggleReaction}
-                    onDelete={handleDeleteBroadcast}
-                    deleting={deletingMsgId === m.id}
-                  />
-                ))}
-                {recentMsgs.length === 0 && (
-                  <p className="text-xs text-[#222222]/55 text-center py-6 bg-[#f0f0f0] rounded-xl">
-                    No broadcasts yet.
+                </div>
+
+                {/* Right Side Card: Post-Quiz End Popup Configuration */}
+                <div className="lg:col-span-5 rounded-2xl p-5 bg-[#439775]/15 border border-[#439775]/20 flex flex-col gap-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="-rotate-1 px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold inline-flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-[#FFF07C]" />
+                      Exam End Popup
+                    </span>
+
+                    <span
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold ${
+                        popupMessage.trim()
+                          ? 'bg-[#439775] text-white'
+                          : 'bg-white/80 text-[#222222]/60 border border-[#0A0A0A]/10'
+                      }`}
+                    >
+                      {popupMessage.trim() ? 'Set for Today' : 'No Popup Today'}
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-[#222222]/75 leading-relaxed font-medium">
+                    Opens <strong>once</strong> right after today&apos;s exam ends ({getISTDateString()}). Leave empty if no popup should appear today.
                   </p>
-                )}
+
+                  {popupFallback && (
+                    <div className="rounded-xl px-3.5 py-2.5 bg-[#FFF07C]/60 border border-[#0A0A0A]/10 text-[11px] font-semibold text-[#0A0A0A]">
+                      All students tak sync karne ke liye Supabase SQL Editor mein <code className="font-mono">011_quiz_end_popup.sql</code> run karo — abhi local preview saved hai.
+                    </div>
+                  )}
+
+                  <form onSubmit={handleSaveQuizEndPopup} className="flex flex-col gap-3">
+                    <div>
+                      <label className="text-[11px] font-bold uppercase text-[#0A0A0A]/75 block mb-1">
+                        Title
+                      </label>
+                      <input
+                        type="text"
+                        className="w-full bg-white rounded-xl px-3.5 py-2.5 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775]"
+                        placeholder="Reminder"
+                        value={popupTitle}
+                        onChange={e => setPopupTitle(e.target.value)}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-bold uppercase text-[#0A0A0A]/75 block mb-1">
+                        Message to Display After Exam
+                      </label>
+                      <textarea
+                        rows={4}
+                        className="w-full bg-white rounded-xl p-3.5 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] resize-none"
+                        placeholder="Leave empty for no popup today, or enter today's message..."
+                        value={popupMessage}
+                        onChange={e => setPopupMessage(e.target.value)}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-bold uppercase text-[#0A0A0A]/75 flex items-center gap-1.5 mb-1">
+                        <Link2 className="w-3.5 h-3.5 text-[#439775]" />
+                        Link (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        className="w-full bg-white rounded-xl px-3.5 py-2.5 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775]"
+                        placeholder="https://example.com (shows Go to Link + Back to Dashboard)"
+                        value={popupLinkUrl}
+                        onChange={e => setPopupLinkUrl(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="submit"
+                        disabled={savingPopup}
+                        className="flex-1 py-2.5 px-4 rounded-full font-semibold text-xs sm:text-sm bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer disabled:opacity-40 transition-colors"
+                      >
+                        {savingPopup ? 'Saving...' : 'Save Message'}
+                      </button>
+
+                      {(popupMessage.trim() || popupLinkUrl.trim()) && (
+                        <button
+                          type="button"
+                          disabled={savingPopup}
+                          onClick={handleClearQuizEndPopup}
+                          className="py-2.5 px-3.5 rounded-full font-semibold text-xs bg-[#FF0F67]/15 hover:bg-[#FF0F67]/25 text-[#FF0F67] cursor-pointer transition-colors"
+                        >
+                          Clear
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setShowPopupPreview(true)}
+                        className="py-2.5 px-4 rounded-full font-semibold text-xs sm:text-sm bg-white hover:bg-white/90 text-[#0A0A0A] border border-[#0A0A0A]/15 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-[#454ADE]" />
+                        Preview
+                      </button>
+                    </div>
+                  </form>
+                </div>
               </div>
+
+              <QuizEndPopup
+                isOpen={showPopupPreview}
+                title={popupTitle || 'Reminder'}
+                message={
+                  popupMessage.trim() ||
+                  '"Stop Dreaming and Start Doing"'
+                }
+                linkUrl={popupLinkUrl}
+                onClose={() => setShowPopupPreview(false)}
+              />
             </motion.div>
           )}
 

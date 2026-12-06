@@ -8,6 +8,7 @@ import AdminLogin from '@/pages/admin/Login'
 import AdminDashboard from '@/pages/admin/Dashboard'
 import AuthCallback from '@/pages/AuthCallback'
 import ForgotPassword from '@/pages/ForgotPassword'
+import PopupPreview from '@/pages/PopupPreview'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import { SnowfallOverlay } from '@/components/ui/snowfall-overlay'
 
@@ -71,6 +72,9 @@ function App() {
 
         {/* Forgot password */}
         <Route path="/forgot-password" element={<ForgotPassword />} />
+
+        {/* Local UI preview for quiz-end popup */}
+        <Route path="/preview/quiz-popup" element={<PopupPreview />} />
 
         {/* Student auth routes */}
         <Route path="/student/signup" element={<StudentSignup />} />
