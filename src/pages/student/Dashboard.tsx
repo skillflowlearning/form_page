@@ -127,6 +127,7 @@ export default function StudentDashboard() {
   const [timeLeft, setTimeLeft] = useState<number>(0)
   const submittingRef = useRef(false)
   const quizStartedAtRef = useRef<number>(0)
+  const todayPopupRef = useRef<QuizEndPopupConfig | null>(null)
 
   const showNotice = useCallback((msg: string) => {
     setQuizNotice(msg)
@@ -218,8 +219,8 @@ export default function StudentDashboard() {
         setShowWelcome(false)
       }
 
-      // Fetch weekly leaderboard + schedule status + quizzes + messages
-      const [weeklyTop3, myWeekly, schedRes, qzRes, attemptsRes, msgsRes] = await Promise.all([
+      // Fetch weekly leaderboard + schedule status + quizzes + messages + today's popup
+      const [weeklyTop3, myWeekly, schedRes, qzRes, attemptsRes, msgsRes, popupRes] = await Promise.all([
         getWeeklyLeaderboard().catch(() => []),
         getMyWeeklyRank(user.id).catch(() => null),
         isQuizCurrentlyActive().catch(() => null),
@@ -237,7 +238,12 @@ export default function StudentDashboard() {
           .select('id, message, created_at')
           .order('created_at', { ascending: false })
           .limit(20),
+        fetchTodayQuizEndPopup().catch(() => null),
       ])
+
+      if (popupRes) {
+        todayPopupRef.current = popupRes.config
+      }
 
       setLeaderboard({
         weeklyWinners: weeklyTop3,
@@ -281,7 +287,7 @@ export default function StudentDashboard() {
   }, [])
 
   const refreshQuizzes = useCallback(async (studentId: string) => {
-    const [schedRes, { data: qzList }, { data: attempts }] = await Promise.all([
+    const [schedRes, { data: qzList }, { data: attempts }, popupRes] = await Promise.all([
       isQuizCurrentlyActive().catch(() => null),
       supabase
         .from('quizzes')
@@ -292,9 +298,11 @@ export default function StudentDashboard() {
         .from('attempts')
         .select('id, quiz_id, score, result_revealed')
         .eq('student_id', studentId),
+      fetchTodayQuizEndPopup().catch(() => null),
     ])
 
     if (schedRes) setScheduleStatus(schedRes)
+    if (popupRes) todayPopupRef.current = popupRes.config
     setQuizzes(mapQuizList(qzList, attempts, studentId))
   }, [mapQuizList])
 
@@ -424,6 +432,20 @@ export default function StudentDashboard() {
       )
       .subscribe()
 
+    const popupChannel = supabase
+      .channel('quiz-end-popup-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'quiz_end_popups' },
+        async () => {
+          const popupRes = await fetchTodayQuizEndPopup().catch(() => null)
+          if (popupRes) {
+            todayPopupRef.current = popupRes.config
+          }
+        }
+      )
+      .subscribe()
+
     const pollInterval = setInterval(() => {
       refreshCommunity(profile.id, currentTab)
     }, 25000)
@@ -432,9 +454,30 @@ export default function StudentDashboard() {
       supabase.removeChannel(quizChannel)
       supabase.removeChannel(leaderboardChannel)
       supabase.removeChannel(communityChannel)
+      supabase.removeChannel(popupChannel)
       clearInterval(pollInterval)
     }
   }, [profile?.id, currentTab, refreshQuizzes, refreshLeaderboard, refreshCommunity])
+
+  const triggerQuizEndPopupOnce = useCallback(async (quizId: string, studentId: string) => {
+    const popupSeenKey = `quiz_end_popup_shown_${quizId}_${studentId}`
+    if (localStorage.getItem(popupSeenKey) === 'true') return
+
+    let config: QuizEndPopupConfig | null = todayPopupRef.current
+    try {
+      const fresh = await fetchTodayQuizEndPopup()
+      config = fresh.config
+      todayPopupRef.current = fresh.config
+    } catch {
+      // Fall back to prefetched todayPopupRef.current if fresh fetch fails
+    }
+
+    if (config && config.is_active && config.message.trim()) {
+      localStorage.setItem(popupSeenKey, 'true')
+      setQuizEndPopup(config)
+      setShowQuizEndPopup(true)
+    }
+  }, [])
 
   const handleCloseWelcome = async () => {
     setShowWelcome(false)
@@ -474,6 +517,9 @@ export default function StudentDashboard() {
         review: reviewItems,
       })
       setQuizScreen('result')
+      if (quiz.isToday && profile?.id) {
+        await triggerQuizEndPopupOnce(quiz.id, profile.id)
+      }
     } catch (err: any) {
       showNotice(err?.message || 'Unable to load result yet.')
     }
@@ -538,6 +584,8 @@ export default function StudentDashboard() {
 
   const handleSubmitAttempt = useCallback(async (isAutoSubmit = false, autoReason?: string) => {
     if (!activeQuiz || !profile?.id || submittingRef.current) return
+    const submittedQuizId = activeQuiz.id
+    const studentId = profile.id
     submittingRef.current = true
     setSubmittingQuiz(true)
 
@@ -604,23 +652,13 @@ export default function StudentDashboard() {
         })
       }
       setQuizScreen('result')
-
-      const popupSeenKey = `quiz_end_popup_shown_${activeQuiz.id}_${profile.id}`
-      const alreadyShown = localStorage.getItem(popupSeenKey) === 'true'
-      if (!alreadyShown) {
-        const popupRes = await fetchTodayQuizEndPopup().catch(() => null)
-        if (popupRes?.config && popupRes.config.is_active && popupRes.config.message.trim()) {
-          localStorage.setItem(popupSeenKey, 'true')
-          setQuizEndPopup(popupRes.config)
-          setShowQuizEndPopup(true)
-        }
-      }
+      await triggerQuizEndPopupOnce(submittedQuizId, studentId)
     } catch (err: any) {
       setSubmittingQuiz(false)
       submittingRef.current = false
       showNotice(err?.message || 'Submission failed.')
     }
-  }, [activeQuiz, profile?.id, questions.length, selectedAnswers, refreshLeaderboard, showNotice])
+  }, [activeQuiz, profile?.id, questions.length, selectedAnswers, refreshLeaderboard, showNotice, triggerQuizEndPopupOnce])
 
   // Anti-cheat listeners while quiz is active: Tab switch, Fullscreen exit, Browser Back
   useEffect(() => {

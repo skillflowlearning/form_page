@@ -332,8 +332,20 @@ export default function AdminDashboard() {
       loadExistingQuizzes()
     } else if ((currentTab === 'settings' || currentTab === 'users') && !loading) {
       loadAllStudents()
-    } else if (currentTab === 'broadcast' && !loading && recentMsgs.length > 0) {
-      refreshBroadcastReactions(recentMsgs.map(m => m.id), profile?.id, profile?.name || 'Admin')
+    } else if (currentTab === 'broadcast' && !loading) {
+      if (recentMsgs.length > 0) {
+        refreshBroadcastReactions(recentMsgs.map(m => m.id), profile?.id, profile?.name || 'Admin')
+      }
+      fetchTodayQuizEndPopup()
+        .then(popupRes => {
+          setPopupFallback(Boolean(popupRes?.usingFallback))
+          if (popupRes?.config && !popupRes.usingFallback) {
+            setPopupTitle(popupRes.config.title || 'Reminder')
+            setPopupMessage(popupRes.config.message || '')
+            setPopupLinkUrl(popupRes.config.link_url || '')
+          }
+        })
+        .catch(() => {})
     }
   }, [currentTab, loading, refreshAdminLeaderboard, loadExistingQuizzes, loadAllStudents, refreshBroadcastReactions, profile?.id, profile?.name])
 

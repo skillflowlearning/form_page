@@ -13,8 +13,12 @@ export interface QuizEndPopupConfig {
 
 const LOCAL_POPUP_STORAGE_KEY = 'skillflow_quiz_end_popup_local_v1'
 
+/**
+ * Deterministic IST (UTC+05:30) YYYY-MM-DD date string independent of browser locale.
+ */
 export function getISTDateString(date = new Date()): string {
-  return date.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+  const istMs = date.getTime() + 330 * 60 * 1000
+  return new Date(istMs).toISOString().slice(0, 10)
 }
 
 function isMissingTableError(error: any): boolean {
@@ -96,6 +100,7 @@ export async function fetchTodayQuizEndPopup(): Promise<{
     return { config: readLocalPopup(todayIST), usingFallback: true }
   }
 
+  console.warn('[quiz-end-popup] fetch error:', error)
   throw error
 }
 

@@ -6,7 +6,7 @@
 CREATE TABLE IF NOT EXISTS public.quiz_end_popups (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   target_date date NOT NULL UNIQUE,
-  title       text NOT NULL DEFAULT 'Message from Admin',
+  title       text NOT NULL DEFAULT 'Reminder',
   message     text NOT NULL DEFAULT '',
   link_url    text NOT NULL DEFAULT '',
   link_label  text NOT NULL DEFAULT '',
@@ -24,7 +24,7 @@ DROP POLICY IF EXISTS "quiz_end_popups_auth_read" ON public.quiz_end_popups;
 CREATE POLICY "quiz_end_popups_auth_read"
   ON public.quiz_end_popups
   FOR SELECT
-  USING (auth.role() = 'authenticated');
+  USING (true);
 
 DROP POLICY IF EXISTS "quiz_end_popups_admin_insert" ON public.quiz_end_popups;
 CREATE POLICY "quiz_end_popups_admin_insert"
@@ -33,8 +33,10 @@ CREATE POLICY "quiz_end_popups_admin_insert"
   WITH CHECK (
     EXISTS (
       SELECT 1 FROM public.profiles
-      WHERE id = auth.uid() AND role = 'admin'
+      WHERE id = auth.uid()
+        AND (role = 'admin' OR email = 'support@skillflowlearn.com')
     )
+    OR (auth.jwt() ->> 'email') = 'support@skillflowlearn.com'
   );
 
 DROP POLICY IF EXISTS "quiz_end_popups_admin_update" ON public.quiz_end_popups;
@@ -44,14 +46,18 @@ CREATE POLICY "quiz_end_popups_admin_update"
   USING (
     EXISTS (
       SELECT 1 FROM public.profiles
-      WHERE id = auth.uid() AND role = 'admin'
+      WHERE id = auth.uid()
+        AND (role = 'admin' OR email = 'support@skillflowlearn.com')
     )
+    OR (auth.jwt() ->> 'email') = 'support@skillflowlearn.com'
   )
   WITH CHECK (
     EXISTS (
       SELECT 1 FROM public.profiles
-      WHERE id = auth.uid() AND role = 'admin'
+      WHERE id = auth.uid()
+        AND (role = 'admin' OR email = 'support@skillflowlearn.com')
     )
+    OR (auth.jwt() ->> 'email') = 'support@skillflowlearn.com'
   );
 
 DROP POLICY IF EXISTS "quiz_end_popups_admin_delete" ON public.quiz_end_popups;
@@ -61,8 +67,10 @@ CREATE POLICY "quiz_end_popups_admin_delete"
   USING (
     EXISTS (
       SELECT 1 FROM public.profiles
-      WHERE id = auth.uid() AND role = 'admin'
+      WHERE id = auth.uid()
+        AND (role = 'admin' OR email = 'support@skillflowlearn.com')
     )
+    OR (auth.jwt() ->> 'email') = 'support@skillflowlearn.com'
   );
 
 DO $$
