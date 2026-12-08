@@ -262,3 +262,396 @@ export async function regradeQuizAttempts(quizId: string): Promise<{
     students_updated: number
   }
 }
+
+export interface ISTDateSlot {
+  offset: number
+  dateStr: string
+  shortLabel: string
+  displayDate: string
+  isToday: boolean
+}
+
+export interface AdminQuizSummary {
+  id: string
+  title: string
+  duration_minutes: number
+  is_active: boolean
+  scheduled_date: string
+  created_at: string
+  question_count: number
+}
+
+export interface StudentQuizRow {
+  id: string
+  title: string
+  duration_minutes: number
+  created_at: string
+  scheduled_date: string
+}
+
+export interface EditableQuestionInput {
+  id?: string
+  question_text: string
+  options: [string, string, string, string]
+  correct_option: number
+}
+
+/**
+ * Returns YYYY-MM-DD in Asia/Kolkata (IST) shifted by offsetDays.
+ */
+export function getISTDateOffset(offsetDays = 0, baseDate = new Date()): string {
+  const istMs = baseDate.getTime() + 330 * 60 * 1000 + offsetDays * 24 * 60 * 60 * 1000
+  return new Date(istMs).toISOString().slice(0, 10)
+}
+
+/**
+ * Formats a YYYY-MM-DD IST calendar date into e.g. "Tue, 08 Dec".
+ */
+export function formatISTDateLabel(dateStr: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number)
+  if (!y || !m || !d) return dateStr
+  const utcNoon = new Date(Date.UTC(y, m - 1, d, 12, 0, 0))
+  return utcNoon.toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+  })
+}
+
+/**
+ * Returns slots for Today + Next 3 Days (4 slots total) in IST.
+ */
+export function getNext3DaySlots(): ISTDateSlot[] {
+  const labels = ['Today', 'Tomorrow (+1d)', 'Day +2', 'Day +3']
+  return labels.map((shortLabel, offset) => {
+    const dateStr = getISTDateOffset(offset)
+    return {
+      offset,
+      dateStr,
+      shortLabel,
+      displayDate: formatISTDateLabel(dateStr),
+      isToday: offset === 0,
+    }
+  })
+}
+
+export function isMissingScheduledDateError(error: any): boolean {
+  if (!error) return false
+  const code = String(error.code || '')
+  const msg = String(error.message || '').toLowerCase()
+  const details = String(error.details || '').toLowerCase()
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('scheduled_date') ||
+    details.includes('scheduled_date')
+  )
+}
+
+/**
+ * Admin-only: Fetch quizzes with scheduled_date & question counts (falls back cleanly if migration 012 is pending).
+ */
+export async function fetchAdminQuizzes(limit = 30): Promise<{
+  quizzes: AdminQuizSummary[]
+  missingScheduleColumn: boolean
+}> {
+  const res = await supabase
+    .from('quizzes')
+    .select('id, title, duration_minutes, is_active, scheduled_date, created_at, questions(count)')
+    .order('scheduled_date', { ascending: false })
+    .order('created_at', { ascending: false })
+    .limit(limit)
+
+  if (!res.error) {
+    const list: AdminQuizSummary[] = (res.data || []).map((row: any) => ({
+      id: row.id,
+      title: row.title,
+      duration_minutes: Number(row.duration_minutes ?? 8),
+      is_active: Boolean(row.is_active),
+      scheduled_date: row.scheduled_date || getISTDateOffset(0, new Date(row.created_at)),
+      created_at: row.created_at,
+      question_count: Number(row.questions?.[0]?.count ?? 0),
+    }))
+    return { quizzes: list, missingScheduleColumn: false }
+  }
+
+  if (!isMissingScheduledDateError(res.error)) {
+    throw res.error
+  }
+
+  const fallback = await supabase
+    .from('quizzes')
+    .select('id, title, duration_minutes, is_active, created_at, questions(count)')
+    .order('created_at', { ascending: false })
+    .limit(limit)
+
+  if (fallback.error) throw fallback.error
+
+  const list: AdminQuizSummary[] = (fallback.data || []).map((row: any) => ({
+    id: row.id,
+    title: row.title,
+    duration_minutes: Number(row.duration_minutes ?? 8),
+    is_active: Boolean(row.is_active),
+    scheduled_date: getISTDateOffset(0, new Date(row.created_at)),
+    created_at: row.created_at,
+    question_count: Number(row.questions?.[0]?.count ?? 0),
+  }))
+
+  return { quizzes: list, missingScheduleColumn: true }
+}
+
+/**
+ * Student: Fetch active quizzes visible up to today IST (with fallback if migration 012 is pending).
+ */
+export async function fetchActiveStudentQuizzes(): Promise<{
+  quizzes: StudentQuizRow[]
+  missingScheduleColumn: boolean
+}> {
+  const res = await supabase
+    .from('quizzes')
+    .select('id, title, duration_minutes, created_at, scheduled_date')
+    .eq('is_active', true)
+    .order('scheduled_date', { ascending: false })
+    .order('created_at', { ascending: false })
+
+  if (!res.error) {
+    return {
+      quizzes: (res.data || []).map((row: any) => ({
+        id: row.id,
+        title: row.title,
+        duration_minutes: Number(row.duration_minutes ?? 8),
+        created_at: row.created_at,
+        scheduled_date: row.scheduled_date || getISTDateOffset(0, new Date(row.created_at)),
+      })),
+      missingScheduleColumn: false,
+    }
+  }
+
+  if (!isMissingScheduledDateError(res.error)) {
+    throw res.error
+  }
+
+  const fallback = await supabase
+    .from('quizzes')
+    .select('id, title, duration_minutes, created_at')
+    .eq('is_active', true)
+    .order('created_at', { ascending: false })
+
+  if (fallback.error) throw fallback.error
+
+  return {
+    quizzes: (fallback.data || []).map((row: any) => ({
+      id: row.id,
+      title: row.title,
+      duration_minutes: Number(row.duration_minutes ?? 8),
+      created_at: row.created_at,
+      scheduled_date: getISTDateOffset(0, new Date(row.created_at)),
+    })),
+    missingScheduleColumn: true,
+  }
+}
+
+/**
+ * Admin-only: Create a quiz for Today or a future scheduled date (Today + Next 3 Days).
+ */
+export async function createScheduledQuiz(params: {
+  title: string
+  duration_minutes: number
+  scheduled_date: string
+  is_active: boolean
+  user_id?: string
+  questions: Array<{
+    question_text: string
+    options: [string, string, string, string]
+    correct_option: number
+  }>
+}): Promise<{ id: string; missingScheduleColumn: boolean }> {
+  const todayIST = getISTDateOffset(0)
+  let missingScheduleColumn = false
+
+  let insertRes = await supabase
+    .from('quizzes')
+    .insert({
+      title: params.title.trim(),
+      duration_minutes: Math.round(params.duration_minutes),
+      is_active: params.is_active,
+      scheduled_date: params.scheduled_date,
+      created_by: params.user_id,
+    })
+    .select('id')
+    .single()
+
+  if (insertRes.error && isMissingScheduledDateError(insertRes.error)) {
+    if (params.scheduled_date !== todayIST) {
+      throw new Error(
+        'Future date scheduling ke liye Supabase SQL Editor mein 012_scheduled_quizzes_3days.sql run karo.'
+      )
+    }
+    missingScheduleColumn = true
+    insertRes = await supabase
+      .from('quizzes')
+      .insert({
+        title: params.title.trim(),
+        duration_minutes: Math.round(params.duration_minutes),
+        is_active: params.is_active,
+        created_by: params.user_id,
+      })
+      .select('id')
+      .single()
+  }
+
+  if (insertRes.error) throw insertRes.error
+  const quizId = insertRes.data.id
+
+  const questionsPayload = params.questions.map(q => ({
+    quiz_id: quizId,
+    question_text: q.question_text.trim(),
+    options: q.options.map(o => o.trim()),
+    correct_option: q.correct_option,
+  }))
+
+  const { error: questErr } = await supabase.from('questions').insert(questionsPayload)
+  if (questErr) {
+    await supabase.from('quizzes').delete().eq('id', quizId)
+    throw questErr
+  }
+
+  return { id: quizId, missingScheduleColumn }
+}
+
+/**
+ * Admin-only: Toggle a quiz's Live / Draft (is_active) flag.
+ */
+export async function toggleQuizLiveStatus(quizId: string, isActive: boolean): Promise<void> {
+  const { error } = await supabase
+    .from('quizzes')
+    .update({ is_active: isActive })
+    .eq('id', quizId)
+  if (error) throw error
+}
+
+/**
+ * Admin-only: Save quiz metadata, full Q&A edits (updates/inserts/deletes), and regrade attempts.
+ */
+export async function updateQuizWithQuestionsAndRegrade(params: {
+  quizId: string
+  title: string
+  duration_minutes: number
+  scheduled_date: string
+  is_active: boolean
+  questions: EditableQuestionInput[]
+  deletedQuestionIds: string[]
+}): Promise<{
+  attempts_regraded: number
+  students_updated: number
+  regradeSkippedWarning?: string
+  missingScheduleColumn: boolean
+}> {
+  const todayIST = getISTDateOffset(0)
+  let missingScheduleColumn = false
+
+  let quizUpd = await supabase
+    .from('quizzes')
+    .update({
+      title: params.title.trim(),
+      duration_minutes: Math.round(params.duration_minutes),
+      scheduled_date: params.scheduled_date,
+      is_active: params.is_active,
+    })
+    .eq('id', params.quizId)
+
+  if (quizUpd.error && isMissingScheduledDateError(quizUpd.error)) {
+    if (params.scheduled_date > todayIST) {
+      throw new Error(
+        'Future date scheduling ke liye Supabase SQL Editor mein 012_scheduled_quizzes_3days.sql run karo.'
+      )
+    }
+    missingScheduleColumn = true
+    quizUpd = await supabase
+      .from('quizzes')
+      .update({
+        title: params.title.trim(),
+        duration_minutes: Math.round(params.duration_minutes),
+        is_active: params.is_active,
+      })
+      .eq('id', params.quizId)
+  }
+
+  if (quizUpd.error) throw quizUpd.error
+
+  if (params.deletedQuestionIds.length > 0) {
+    const { error: delErr } = await supabase
+      .from('questions')
+      .delete()
+      .in('id', params.deletedQuestionIds)
+    if (delErr) throw delErr
+  }
+
+  const existingQuestions = params.questions.filter(q => Boolean(q.id))
+  for (const q of existingQuestions) {
+    const { error: updQErr } = await supabase
+      .from('questions')
+      .update({
+        question_text: q.question_text.trim(),
+        options: q.options.map(o => o.trim()),
+        correct_option: q.correct_option,
+      })
+      .eq('id', q.id as string)
+    if (updQErr) throw updQErr
+  }
+
+  const newQuestions = params.questions.filter(q => !q.id)
+  if (newQuestions.length > 0) {
+    const { error: insErr } = await supabase.from('questions').insert(
+      newQuestions.map(q => ({
+        quiz_id: params.quizId,
+        question_text: q.question_text.trim(),
+        options: q.options.map(o => o.trim()),
+        correct_option: q.correct_option,
+      }))
+    )
+    if (insErr) throw insErr
+  }
+
+  try {
+    const regradeRes = await regradeQuizAttempts(params.quizId)
+    return {
+      attempts_regraded: regradeRes.attempts_regraded,
+      students_updated: regradeRes.students_updated,
+      missingScheduleColumn,
+    }
+  } catch (err: any) {
+    const msg = String(err?.message || '').toLowerCase()
+    const isMissingRegradeRpc =
+      err?.code === 'PGRST202' ||
+      err?.code === '42883' ||
+      msg.includes('admin_regrade_quiz')
+    if (isMissingRegradeRpc) {
+      return {
+        attempts_regraded: 0,
+        students_updated: 0,
+        regradeSkippedWarning: 'Q&A saved (run 009_admin_quiz_regrade.sql for score regrading).',
+        missingScheduleColumn,
+      }
+    }
+    throw err
+  }
+}
+
+/**
+ * Admin-only: Delete a quiz (cascades to its questions and attempts).
+ */
+export async function deleteQuizById(quizId: string): Promise<void> {
+  const { error } = await supabase.from('quizzes').delete().eq('id', quizId)
+  if (error) throw error
+}
+
+/**
+ * Admin-only: Bulk delete multiple quizzes (e.g. completed past quizzes to free Supabase storage).
+ */
+export async function deleteQuizzesByIds(quizIds: string[]): Promise<void> {
+  if (quizIds.length === 0) return
+  const { error } = await supabase.from('quizzes').delete().in('id', quizIds)
+  if (error) throw error
+}

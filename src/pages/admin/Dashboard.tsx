@@ -1,13 +1,18 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { getLeaderboard, type RankedStudent } from '@/lib/leaderboard'
 import {
   awardBonusPoints,
+  createScheduledQuiz,
+  fetchAdminQuizzes,
+  formatISTDateLabel,
   getAllStudentsWithScores,
+  getISTDateOffset,
+  getNext3DaySlots,
   deleteStudentAccount,
-  regradeQuizAttempts,
+  type AdminQuizSummary,
   type StudentWithScores,
 } from '@/lib/quiz-backend'
 import { 
@@ -15,9 +20,10 @@ import {
   UserPlus, LogOut, Loader2, CheckCircle2, AlertCircle,
   Plus, Trash2, Clock, Trophy, ChevronDown, ChevronUp,
   Sparkles, ClipboardPaste, Check, RotateCcw, Search, X, GraduationCap,
-  Link2, Eye
+  Link2, Eye, Calendar
 } from 'lucide-react'
 import { parsePastedQuestions, type ParsedQuestion } from '@/lib/question-parser'
+import { AdminQuizManager } from '@/components/AdminQuizManager'
 import { CommunityMessageCard } from '@/components/CommunityMessageCard'
 import { QuizEndPopup } from '@/components/QuizEndPopup'
 import {
@@ -73,26 +79,21 @@ export default function AdminDashboard() {
   // Quiz Creator Form
   const [qTitle, setQTitle] = useState('')
   const [durationMinutes, setDurationMinutes] = useState<number>(8)
+  const [scheduledDate, setScheduledDate] = useState<string>(() => getISTDateOffset(0))
+  const [publishLive, setPublishLive] = useState<boolean>(true)
   const [questionList, setQuestionList] = useState<QuestionDraft[]>([createEmptyQuestion()])
   const [creatingQuiz, setCreatingQuiz] = useState(false)
+  const createQuizSectionRef = useRef<HTMLDivElement | null>(null)
 
   // Smart Bulk Paste & Auto-Align
   const [rawPasteText, setRawPasteText] = useState('')
   const [parsedPreview, setParsedPreview] = useState<ParsedQuestion[]>([])
 
-  // Existing Quizzes & Answer Key Editor
-  const [existingQuizzes, setExistingQuizzes] = useState<Array<{ id: string; title: string; is_active: boolean; created_at: string }>>([])
+  // Existing Quizzes & 3-Day Schedule Manager
+  const [existingQuizzes, setExistingQuizzes] = useState<AdminQuizSummary[]>([])
   const [loadingExistingQuizzes, setLoadingExistingQuizzes] = useState(false)
+  const [missingScheduleColumn, setMissingScheduleColumn] = useState(false)
   const [editingQuizId, setEditingQuizId] = useState<string | null>(null)
-  const [editingQuestions, setEditingQuestions] = useState<Array<{
-    id: string
-    question_text: string
-    options: string[]
-    correct_option: number
-    original_correct: number
-  }>>([])
-  const [loadingEditQuestions, setLoadingEditQuestions] = useState(false)
-  const [savingRegrade, setSavingRegrade] = useState(false)
 
   // Community Broadcast
   const [broadcastMsg, setBroadcastMsg] = useState('')
@@ -238,13 +239,15 @@ export default function AdminDashboard() {
   const loadExistingQuizzes = useCallback(async () => {
     setLoadingExistingQuizzes(true)
     try {
-      const { data, error } = await supabase
-        .from('quizzes')
-        .select('id, title, is_active, created_at')
-        .order('created_at', { ascending: false })
-        .limit(15)
-      if (error) throw error
-      setExistingQuizzes(data || [])
+      const [res, { count: quizCount }] = await Promise.all([
+        fetchAdminQuizzes(50),
+        supabase.from('quizzes').select('*', { count: 'exact', head: true }),
+      ])
+      setExistingQuizzes(res.quizzes)
+      setMissingScheduleColumn(res.missingScheduleColumn)
+      if (typeof quizCount === 'number') {
+        setStats(prev => ({ ...prev, quizzes: quizCount }))
+      }
     } catch (err: any) {
       showToast('error', err?.message || 'Failed to load existing quizzes.')
     } finally {
@@ -252,64 +255,12 @@ export default function AdminDashboard() {
     }
   }, [])
 
-  const handleOpenEditQuiz = async (quizId: string) => {
-    if (editingQuizId === quizId) {
-      setEditingQuizId(null)
-      setEditingQuestions([])
-      return
-    }
-    setEditingQuizId(quizId)
-    setLoadingEditQuestions(true)
-    try {
-      const { data, error } = await supabase
-        .from('questions')
-        .select('id, question_text, options, correct_option')
-        .eq('quiz_id', quizId)
-      if (error) throw error
-      setEditingQuestions(
-        (data || []).map((q: any) => ({
-          id: q.id,
-          question_text: q.question_text,
-          options: Array.isArray(q.options) ? q.options : [],
-          correct_option: Number(q.correct_option ?? 0),
-          original_correct: Number(q.correct_option ?? 0),
-        }))
-      )
-    } catch (err: any) {
-      showToast('error', err?.message || 'Failed to load quiz questions.')
-    } finally {
-      setLoadingEditQuestions(false)
-    }
-  }
-
-  const handleSaveAnswersAndRegrade = async () => {
-    if (!editingQuizId) return
-    setSavingRegrade(true)
-    try {
-      const changed = editingQuestions.filter(q => q.correct_option !== q.original_correct)
-      for (const q of changed) {
-        const { error } = await supabase
-          .from('questions')
-          .update({ correct_option: q.correct_option })
-          .eq('id', q.id)
-        if (error) throw error
-      }
-
-      const res = await regradeQuizAttempts(editingQuizId)
-      setEditingQuestions(prev =>
-        prev.map(q => ({ ...q, original_correct: q.correct_option }))
-      )
-      showToast(
-        'success',
-        `Saved answers & regenerated points! (${res.attempts_regraded} attempts, ${res.students_updated} students updated)`
-      )
-      await refreshAdminLeaderboard()
-    } catch (err: any) {
-      showToast('error', err?.message || 'Failed to save answers / regenerate points. Run 009_admin_quiz_regrade.sql in Supabase.')
-    } finally {
-      setSavingRegrade(false)
-    }
-  }
+  const handleSelectCreateForDate = useCallback((dateStr: string) => {
+    setScheduledDate(dateStr)
+    setTimeout(() => {
+      createQuizSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 50)
+  }, [])
 
   const handleAdminToggleReaction = async (
     messageId: string,
@@ -472,7 +423,7 @@ export default function AdminDashboard() {
     setParsedPreview([])
   }
 
-  // Create Quiz (Batch insert quiz + all questions)
+  // Create / Schedule Quiz (Batch insert quiz + all questions)
   const handleCreateQuiz = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!qTitle.trim()) return showToast('error', 'Quiz Title is required.')
@@ -494,40 +445,43 @@ export default function AdminDashboard() {
       }
     }
 
+    const todayIST = getISTDateOffset(0)
     setCreatingQuiz(true)
     try {
       const { data: { user } } = await supabase.auth.getUser()
-      const { data: quiz, error: qzErr } = await supabase
-        .from('quizzes')
-        .insert({
-          title: qTitle.trim(),
-          duration_minutes: Math.round(parsedDuration),
-          is_active: true,
-          created_by: user?.id,
-        })
-        .select('id')
-        .single()
+      const res = await createScheduledQuiz({
+        title: qTitle,
+        duration_minutes: parsedDuration,
+        scheduled_date: scheduledDate,
+        is_active: publishLive,
+        user_id: user?.id,
+        questions: questionList.map(q => ({
+          question_text: q.question_text,
+          options: q.options,
+          correct_option: q.correct_option as number,
+        })),
+      })
 
-      if (qzErr) throw qzErr
-
-      const questionsPayload = questionList.map(q => ({
-        quiz_id: quiz.id,
-        question_text: q.question_text.trim(),
-        options: q.options.map(o => o.trim()),
-        correct_option: q.correct_option as number,
-      }))
-
-      const { error: questErr } = await supabase.from('questions').insert(questionsPayload)
-      if (questErr) {
-        await supabase.from('quizzes').delete().eq('id', quiz.id)
-        throw questErr
+      if (res.missingScheduleColumn) {
+        setMissingScheduleColumn(true)
       }
 
-      showToast('success', `Quiz published with ${questionList.length} question${questionList.length > 1 ? 's' : ''}!`)
+      const qCountLabel = `${questionList.length} question${questionList.length > 1 ? 's' : ''}`
+      if (!publishLive) {
+        showToast('success', `Saved as Draft for ${formatISTDateLabel(scheduledDate)} (${qCountLabel})!`)
+      } else if (scheduledDate > todayIST) {
+        showToast('success', `Scheduled Auto-Live for ${formatISTDateLabel(scheduledDate)} (${qCountLabel})!`)
+      } else {
+        showToast('success', `Quiz is LIVE today with ${qCountLabel}!`)
+      }
+
       setQTitle('')
       setDurationMinutes(8)
+      setScheduledDate(todayIST)
+      setPublishLive(true)
       setQuestionList([createEmptyQuestion()])
       setStats(prev => ({ ...prev, quizzes: prev.quizzes + 1 }))
+      await loadExistingQuizzes()
     } catch (err: any) {
       showToast('error', err?.message || 'Failed to publish quiz.')
     } finally {
@@ -894,435 +848,396 @@ export default function AdminDashboard() {
               exit={{ opacity: 0, y: -10 }}
               className="flex flex-col gap-5 max-w-2xl mx-auto pb-8"
             >
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">Create New Quiz</h2>
-                  <p className="text-xs text-[#222222]/60 mt-1">Add 1 to 15 questions &amp; publish instantly for students</p>
-                </div>
-                <span className="-rotate-2 px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-bold shrink-0">
-                  {questionList.length} / 15 Qs
-                </span>
-              </div>
-
-              <form onSubmit={handleCreateQuiz} className="flex flex-col gap-4">
-                {/* Quiz Metadata Card: Title + Timer Duration */}
-                <div className="rounded-xl p-5 bg-[#439775]/20 flex flex-col gap-4">
-                  <div>
-                    <label className="text-xs font-bold uppercase text-[#0A0A0A] block mb-2">Quiz Title</label>
-                    <input
-                      className="w-full bg-white/85 rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775]"
-                      placeholder="e.g. Next.js & React Core Concepts"
-                      value={qTitle}
-                      onChange={e => setQTitle(e.target.value)}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-bold uppercase text-[#0A0A0A] flex items-center gap-1.5 mb-2">
-                      <Clock className="w-3.5 h-3.5 text-[#439775]" />
-                      Timer Duration (Minutes)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={180}
-                      className="w-full sm:w-44 bg-white/85 rounded-xl px-4 py-2.5 text-sm text-[#0A0A0A] outline-none focus:ring-2 focus:ring-[#439775]"
-                      value={durationMinutes}
-                      onChange={e => setDurationMinutes(Math.max(1, parseInt(e.target.value || '8', 10)))}
-                    />
-                    <p className="text-[11px] text-[#222222]/65 mt-1 font-medium">Default: 8 minutes. Auto-submits when time ends.</p>
-                  </div>
-                </div>
-
-                {/* Smart Paste & Auto-Align Section */}
-                <div className="rounded-xl p-5 bg-[#454ADE]/12 border border-[#454ADE]/20 flex flex-col gap-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="-rotate-1 px-3 py-1 rounded-full bg-[#454ADE] text-white text-[11px] font-bold inline-flex items-center gap-1.5 shadow-sm">
-                        <Sparkles className="w-3 h-3" />
-                        Quick Paste &amp; Auto-Align
-                      </span>
-                      <span className="text-[11px] font-semibold text-[#222222]/65">
-                        1 or multiple questions
-                      </span>
+              <AdminQuizManager
+                quizzes={existingQuizzes}
+                loadingQuizzes={loadingExistingQuizzes}
+                missingScheduleColumn={missingScheduleColumn}
+                editingQuizId={editingQuizId}
+                onRefresh={loadExistingQuizzes}
+                onSelectCreateForDate={handleSelectCreateForDate}
+                onOpenEditQuiz={setEditingQuizId}
+                onLeaderboardRefresh={refreshAdminLeaderboard}
+                showToast={showToast}
+              >
+                {/* Create / Schedule New Quiz Section */}
+                <div ref={createQuizSectionRef} className="flex flex-col gap-4 pt-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">Create / Schedule Quiz</h2>
+                      <p className="text-xs text-[#222222]/60 mt-1">
+                        Add 1 to 15 questions for Today or Next 3 Days &amp; publish live or save as draft
+                      </p>
                     </div>
-
-                    {!rawPasteText.trim() ? (
-                      <button
-                        type="button"
-                        onClick={() => handlePasteTextChange(SAMPLE_PASTE_TEXT)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/85 hover:bg-white text-[#454ADE] text-[11px] font-bold cursor-pointer transition-colors shadow-xs"
-                      >
-                        <ClipboardPaste className="w-3 h-3" />
-                        Try Sample
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => handlePasteTextChange('')}
-                        className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/85 hover:bg-white text-[#FF0F67] text-[11px] font-bold cursor-pointer transition-colors"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        Clear
-                      </button>
-                    )}
+                    <span className="-rotate-2 px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-bold shrink-0">
+                      {questionList.length} / 15 Qs
+                    </span>
                   </div>
 
-                  <p className="text-xs text-[#222222]/75 leading-relaxed">
-                    Paste your full question(s) with options (A/B/C/D, 1/2/3/4, or plain lines) together below. It will auto-align every question &amp; option so you only have to tick the right answer!
-                  </p>
-
-                  <textarea
-                    rows={5}
-                    className="w-full bg-white rounded-xl px-4 py-3 text-xs sm:text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE] resize-y font-normal select-text"
-                    placeholder={`Paste here... e.g.\nWhat is React?\nA) A database\nB) A UI library\nC) An OS\nD) A browser`}
-                    value={rawPasteText}
-                    onChange={e => handlePasteTextChange(e.target.value)}
-                  />
-
-                  {/* Live Aligned Preview with Instant Answer Tick */}
-                  {parsedPreview.length > 0 && (
-                    <div className="flex flex-col gap-3 pt-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-[#0A0A0A] flex items-center gap-1.5">
-                          <CheckCircle2 className="w-4 h-4 text-[#439775]" />
-                          Aligned {parsedPreview.length} {parsedPreview.length === 1 ? 'Question' : 'Questions'} — Tick correct option{parsedPreview.length > 1 ? 's' : ''}:
-                        </span>
-                        <span className="text-[11px] font-semibold text-[#222222]/60">
-                          {parsedPreview.filter(p => p.correct_option !== null).length}/{parsedPreview.length} ticked
-                        </span>
+                  <form onSubmit={handleCreateQuiz} className="flex flex-col gap-4">
+                    {/* Quiz Metadata Card: Title + Timer Duration + 3-Day Schedule + Live Mode */}
+                    <div className="rounded-xl p-5 bg-[#439775]/20 flex flex-col gap-4">
+                      <div>
+                        <label className="text-xs font-bold uppercase text-[#0A0A0A] block mb-2">Quiz Title</label>
+                        <input
+                          className="w-full bg-white/85 rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775]"
+                          placeholder="e.g. Next.js & React Core Concepts"
+                          value={qTitle}
+                          onChange={e => setQTitle(e.target.value)}
+                        />
                       </div>
 
-                      <div className="flex flex-col gap-2.5 max-h-96 overflow-y-auto pr-1">
-                        {parsedPreview.map((item, pIdx) => (
-                          <div
-                            key={pIdx}
-                            className="rounded-xl bg-white p-3.5 border border-[#0A0A0A]/10 flex flex-col gap-2.5 shadow-xs"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="text-xs sm:text-sm font-semibold text-[#0A0A0A] whitespace-pre-line">
-                                <span className="inline-block mr-1.5 px-2 py-0.5 rounded-full bg-[#0A0A0A] text-white text-[10px] font-bold align-middle">
-                                  Q{pIdx + 1}
-                                </span>
-                                {item.question_text || <span className="text-[#FF0F67] italic">Missing question text</span>}
-                              </div>
-                              {item.correct_option !== null ? (
-                                <span className="shrink-0 px-2.5 py-0.5 rounded-full bg-[#439775]/15 text-[#439775] text-[10px] font-bold">
-                                  ✓ {String.fromCharCode(65 + item.correct_option)}
-                                </span>
-                              ) : (
-                                <span className="shrink-0 px-2.5 py-0.5 rounded-full bg-[#FFF07C]/70 text-[#0A0A0A] text-[10px] font-bold">
-                                  Tick ans
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                              {item.options.map((opt, oIdx) => {
-                                const isTicked = item.correct_option === oIdx
-                                return (
-                                  <button
-                                    key={oIdx}
-                                    type="button"
-                                    onClick={() => handlePreviewCorrectToggle(pIdx, oIdx)}
-                                    className={`flex items-center gap-2 px-3 py-2 rounded-lg text-left text-xs transition-all cursor-pointer border ${
-                                      isTicked
-                                        ? 'bg-[#439775]/15 border-[#439775] text-[#0A0A0A] font-semibold'
-                                        : 'bg-[#f7f7f7] hover:bg-[#efefef] border-transparent text-[#222222]'
-                                    }`}
-                                  >
-                                    <span
-                                      className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-bold shrink-0 transition-colors ${
-                                        isTicked
-                                          ? 'bg-[#439775] text-white'
-                                          : 'bg-white border border-[#0A0A0A]/20 text-[#0A0A0A]'
-                                      }`}
-                                    >
-                                      {isTicked ? <Check className="w-3 h-3" /> : String.fromCharCode(65 + oIdx)}
-                                    </span>
-                                    <span className="truncate flex-1">
-                                      {opt || <span className="text-[#222222]/40 italic">Empty option {String.fromCharCode(65 + oIdx)}</span>}
-                                    </span>
-                                  </button>
-                                )
-                              })}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-
-                      {(() => {
-                        const hasExistingContent = questionList.some(
-                          q => q.question_text.trim() !== '' || q.options.some(o => o.trim() !== '')
-                        )
-                        const remainingSlots = 15 - (hasExistingContent ? questionList.length : 0)
-                        return (
-                          <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                            {hasExistingContent ? (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={remainingSlots <= 0}
-                                  onClick={() => handleApplyAlignedQuestions('append')}
-                                  className="flex-1 py-2.5 px-4 rounded-full font-bold text-xs bg-[#454ADE] hover:opacity-95 text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-opacity"
-                                >
-                                  Append to Quiz ({remainingSlots} slot{remainingSlots === 1 ? '' : 's'} left)
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleApplyAlignedQuestions('replace')}
-                                  className="py-2.5 px-5 rounded-full font-bold text-xs bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer transition-colors"
-                                >
-                                  Replace All
-                                </button>
-                              </>
-                            ) : (
+                      <div>
+                        <label className="text-xs font-bold uppercase text-[#0A0A0A] flex items-center gap-1.5 mb-2">
+                          <Calendar className="w-3.5 h-3.5 text-[#439775]" />
+                          Schedule Date (Today + Next 3 Days IST)
+                        </label>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          {getNext3DaySlots().map(slot => {
+                            const isSelected = scheduledDate === slot.dateStr
+                            return (
                               <button
+                                key={slot.dateStr}
                                 type="button"
-                                onClick={() => handleApplyAlignedQuestions('replace')}
-                                className="w-full py-2.5 px-4 rounded-full font-bold text-xs bg-[#454ADE] hover:opacity-95 text-white cursor-pointer transition-opacity"
+                                onClick={() => setScheduledDate(slot.dateStr)}
+                                className={`px-3 py-2 rounded-xl text-left transition-all cursor-pointer border ${
+                                  isSelected
+                                    ? 'bg-[#0A0A0A] text-white border-[#0A0A0A] shadow-xs'
+                                    : 'bg-white/85 hover:bg-white text-[#0A0A0A] border-[#0A0A0A]/10'
+                                }`}
                               >
-                                Align {parsedPreview.length} {parsedPreview.length === 1 ? 'Question' : 'Questions'} into Quiz
+                                <div className="text-[11px] font-bold leading-tight">{slot.shortLabel}</div>
+                                <div className={`text-[10px] mt-0.5 ${isSelected ? 'text-white/75' : 'text-[#222222]/60'}`}>
+                                  {slot.displayDate}
+                                </div>
                               </button>
-                            )}
-                          </div>
-                        )
-                      })()}
-                    </div>
-                  )}
-                </div>
+                            )
+                          })}
+                        </div>
+                      </div>
 
-                {/* Dynamic Question Blocks */}
-                {questionList.map((q, qIdx) => (
-                  <div
-                    key={qIdx}
-                    className="rounded-xl p-5 bg-[#f0f0f0] flex flex-col gap-3 transition-all duration-200 ease-in-out"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="-rotate-1 px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold">
-                          Question {qIdx + 1}
-                        </span>
-                        {q.correct_option !== null ? (
-                          <span className="px-2.5 py-0.5 rounded-full bg-[#439775]/20 text-[#2c6e53] text-[11px] font-bold inline-flex items-center gap-1">
-                            <Check className="w-3 h-3" />
-                            Ans: {String.fromCharCode(65 + q.correct_option)}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                        <div>
+                          <label className="text-xs font-bold uppercase text-[#0A0A0A] flex items-center gap-1.5 mb-2">
+                            <Clock className="w-3.5 h-3.5 text-[#439775]" />
+                            Timer Duration (Minutes)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={180}
+                            className="w-full bg-white/85 rounded-xl px-4 py-2.5 text-sm text-[#0A0A0A] outline-none focus:ring-2 focus:ring-[#439775]"
+                            value={durationMinutes}
+                            onChange={e => setDurationMinutes(Math.max(1, parseInt(e.target.value || '8', 10)))}
+                          />
+                          <p className="text-[11px] text-[#222222]/65 mt-1 font-medium">Default: 8 min. Auto-submits on timeout.</p>
+                        </div>
+
+                        <div>
+                          <label className="text-xs font-bold uppercase text-[#0A0A0A] block mb-2">
+                            Publish Mode
+                          </label>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setPublishLive(true)}
+                              className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold cursor-pointer transition-all border ${
+                                publishLive
+                                  ? 'bg-[#439775] text-white border-[#439775]'
+                                  : 'bg-white/85 text-[#0A0A0A] border-[#0A0A0A]/10'
+                              }`}
+                            >
+                              {scheduledDate > getISTDateOffset(0) ? 'Auto-Live on Date' : 'Live Now'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPublishLive(false)}
+                              className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold cursor-pointer transition-all border ${
+                                !publishLive
+                                  ? 'bg-[#FFF07C] text-[#0A0A0A] border-[#0A0A0A]/25'
+                                  : 'bg-white/85 text-[#0A0A0A] border-[#0A0A0A]/10'
+                              }`}
+                            >
+                              Save as Draft
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-[#222222]/65 mt-1 font-medium">
+                            {publishLive
+                              ? scheduledDate > getISTDateOffset(0)
+                                ? `Hidden today; goes live automatically on ${formatISTDateLabel(scheduledDate)}.`
+                                : 'Students can see it immediately during today’s window.'
+                              : 'Hidden from students until you click Go Live.'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Smart Paste & Auto-Align Section */}
+                    <div className="rounded-xl p-5 bg-[#454ADE]/12 border border-[#454ADE]/20 flex flex-col gap-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="-rotate-1 px-3 py-1 rounded-full bg-[#454ADE] text-white text-[11px] font-bold inline-flex items-center gap-1.5 shadow-sm">
+                            <Sparkles className="w-3 h-3" />
+                            Quick Paste &amp; Auto-Align
                           </span>
+                          <span className="text-[11px] font-semibold text-[#222222]/65">
+                            1 or multiple questions
+                          </span>
+                        </div>
+
+                        {!rawPasteText.trim() ? (
+                          <button
+                            type="button"
+                            onClick={() => handlePasteTextChange(SAMPLE_PASTE_TEXT)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/85 hover:bg-white text-[#454ADE] text-[11px] font-bold cursor-pointer transition-colors shadow-xs"
+                          >
+                            <ClipboardPaste className="w-3 h-3" />
+                            Try Sample
+                          </button>
                         ) : (
-                          <span className="px-2.5 py-0.5 rounded-full bg-[#FFF07C] text-[#0A0A0A] text-[11px] font-bold">
-                            Tick correct ans
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handlePasteTextChange('')}
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/85 hover:bg-white text-[#FF0F67] text-[11px] font-bold cursor-pointer transition-colors"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            Clear
+                          </button>
                         )}
                       </div>
-                      {qIdx > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveQuestion(qIdx)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FF0F67]/15 hover:bg-[#FF0F67]/25 text-[#FF0F67] text-xs font-semibold cursor-pointer transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          Remove
-                        </button>
+
+                      <p className="text-xs text-[#222222]/75 leading-relaxed">
+                        Paste your full question(s) with options (A/B/C/D, 1/2/3/4, or plain lines) together below. It will auto-align every question &amp; option so you only have to tick the right answer!
+                      </p>
+
+                      <textarea
+                        rows={5}
+                        className="w-full bg-white rounded-xl px-4 py-3 text-xs sm:text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE] resize-y font-normal select-text"
+                        placeholder={`Paste here... e.g.\nWhat is React?\nA) A database\nB) A UI library\nC) An OS\nD) A browser`}
+                        value={rawPasteText}
+                        onChange={e => handlePasteTextChange(e.target.value)}
+                      />
+
+                      {/* Live Aligned Preview with Instant Answer Tick */}
+                      {parsedPreview.length > 0 && (
+                        <div className="flex flex-col gap-3 pt-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#0A0A0A] flex items-center gap-1.5">
+                              <CheckCircle2 className="w-4 h-4 text-[#439775]" />
+                              Aligned {parsedPreview.length} {parsedPreview.length === 1 ? 'Question' : 'Questions'} — Tick correct option{parsedPreview.length > 1 ? 's' : ''}:
+                            </span>
+                            <span className="text-[11px] font-semibold text-[#222222]/60">
+                              {parsedPreview.filter(p => p.correct_option !== null).length}/{parsedPreview.length} ticked
+                            </span>
+                          </div>
+
+                          <div className="flex flex-col gap-2.5 max-h-96 overflow-y-auto pr-1">
+                            {parsedPreview.map((item, pIdx) => (
+                              <div
+                                key={pIdx}
+                                className="rounded-xl bg-white p-3.5 border border-[#0A0A0A]/10 flex flex-col gap-2.5 shadow-xs"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="text-xs sm:text-sm font-semibold text-[#0A0A0A] whitespace-pre-line">
+                                    <span className="inline-block mr-1.5 px-2 py-0.5 rounded-full bg-[#0A0A0A] text-white text-[10px] font-bold align-middle">
+                                      Q{pIdx + 1}
+                                    </span>
+                                    {item.question_text || <span className="text-[#FF0F67] italic">Missing question text</span>}
+                                  </div>
+                                  {item.correct_option !== null ? (
+                                    <span className="shrink-0 px-2.5 py-0.5 rounded-full bg-[#439775]/15 text-[#439775] text-[10px] font-bold">
+                                      ✓ {String.fromCharCode(65 + item.correct_option)}
+                                    </span>
+                                  ) : (
+                                    <span className="shrink-0 px-2.5 py-0.5 rounded-full bg-[#FFF07C]/70 text-[#0A0A0A] text-[10px] font-bold">
+                                      Tick ans
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {item.options.map((opt, oIdx) => {
+                                    const isTicked = item.correct_option === oIdx
+                                    return (
+                                      <button
+                                        key={oIdx}
+                                        type="button"
+                                        onClick={() => handlePreviewCorrectToggle(pIdx, oIdx)}
+                                        className={`flex items-center gap-2 px-3 py-2 rounded-lg text-left text-xs transition-all cursor-pointer border ${
+                                          isTicked
+                                            ? 'bg-[#439775]/15 border-[#439775] text-[#0A0A0A] font-semibold'
+                                            : 'bg-[#f7f7f7] hover:bg-[#efefef] border-transparent text-[#222222]'
+                                        }`}
+                                      >
+                                        <span
+                                          className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-bold shrink-0 transition-colors ${
+                                            isTicked
+                                              ? 'bg-[#439775] text-white'
+                                              : 'bg-white border border-[#0A0A0A]/20 text-[#0A0A0A]'
+                                          }`}
+                                        >
+                                          {isTicked ? <Check className="w-3 h-3" /> : String.fromCharCode(65 + oIdx)}
+                                        </span>
+                                        <span className="truncate flex-1">
+                                          {opt || <span className="text-[#222222]/40 italic">Empty option {String.fromCharCode(65 + oIdx)}</span>}
+                                        </span>
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          {(() => {
+                            const hasExistingContent = questionList.some(
+                              q => q.question_text.trim() !== '' || q.options.some(o => o.trim() !== '')
+                            )
+                            const remainingSlots = 15 - (hasExistingContent ? questionList.length : 0)
+                            return (
+                              <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                                {hasExistingContent ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={remainingSlots <= 0}
+                                      onClick={() => handleApplyAlignedQuestions('append')}
+                                      className="flex-1 py-2.5 px-4 rounded-full font-bold text-xs bg-[#454ADE] hover:opacity-95 text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-opacity"
+                                    >
+                                      Append to Quiz ({remainingSlots} slot{remainingSlots === 1 ? '' : 's'} left)
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleApplyAlignedQuestions('replace')}
+                                      className="py-2.5 px-5 rounded-full font-bold text-xs bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer transition-colors"
+                                    >
+                                      Replace All
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApplyAlignedQuestions('replace')}
+                                    className="w-full py-2.5 px-4 rounded-full font-bold text-xs bg-[#454ADE] hover:opacity-95 text-white cursor-pointer transition-opacity"
+                                  >
+                                    Align {parsedPreview.length} {parsedPreview.length === 1 ? 'Question' : 'Questions'} into Quiz
+                                  </button>
+                                )}
+                              </div>
+                            )
+                          })()}
+                        </div>
                       )}
                     </div>
 
-                    <textarea
-                      rows={2}
-                      className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE] resize-none select-text"
-                      placeholder={`Enter question ${qIdx + 1} text...`}
-                      value={q.question_text}
-                      onChange={e => handleQuestionTextChange(qIdx, e.target.value)}
-                    />
-
-                    <label className="text-[11px] font-bold uppercase text-[#222222]/70 mt-1">
-                      Options (Tick the correct answer)
-                    </label>
-                    <div className="flex flex-col gap-2.5">
-                      {q.options.map((opt, optIdx) => {
-                        const isCorrect = q.correct_option === optIdx
-                        return (
-                          <div
-                            key={optIdx}
-                            className={`flex items-center gap-2.5 rounded-xl p-1.5 transition-all ${
-                              isCorrect ? 'bg-[#439775]/15 ring-2 ring-[#439775]' : ''
-                            }`}
-                          >
+                    {/* Dynamic Question Blocks */}
+                    {questionList.map((q, qIdx) => (
+                      <div
+                        key={qIdx}
+                        className="rounded-xl p-5 bg-[#f0f0f0] flex flex-col gap-3 transition-all duration-200 ease-in-out"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="-rotate-1 px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold">
+                              Question {qIdx + 1}
+                            </span>
+                            {q.correct_option !== null ? (
+                              <span className="px-2.5 py-0.5 rounded-full bg-[#439775]/20 text-[#2c6e53] text-[11px] font-bold inline-flex items-center gap-1">
+                                <Check className="w-3 h-3" />
+                                Ans: {String.fromCharCode(65 + q.correct_option)}
+                              </span>
+                            ) : (
+                              <span className="px-2.5 py-0.5 rounded-full bg-[#FFF07C] text-[#0A0A0A] text-[11px] font-bold">
+                                Tick correct ans
+                              </span>
+                            )}
+                          </div>
+                          {qIdx > 0 && (
                             <button
                               type="button"
-                              onClick={() => handleCorrectOptChange(qIdx, optIdx)}
-                              title={`Mark Option ${String.fromCharCode(65 + optIdx)} as correct`}
-                              aria-label={`Mark Option ${String.fromCharCode(65 + optIdx)} as correct`}
-                              className={`w-9 h-9 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 cursor-pointer transition-all ${
-                                isCorrect
-                                  ? 'bg-[#439775] text-white shadow-sm'
-                                  : 'bg-white text-[#0A0A0A]/70 hover:bg-[#439775]/15 hover:text-[#439775] border border-[#0A0A0A]/15'
-                              }`}
+                              onClick={() => handleRemoveQuestion(qIdx)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FF0F67]/15 hover:bg-[#FF0F67]/25 text-[#FF0F67] text-xs font-semibold cursor-pointer transition-colors"
                             >
-                              {isCorrect ? <Check className="w-4 h-4" /> : String.fromCharCode(65 + optIdx)}
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Remove
                             </button>
-                            <input
-                              className="flex-1 bg-white rounded-xl px-4 py-2.5 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE] select-text"
-                              placeholder={`Option ${String.fromCharCode(65 + optIdx)}`}
-                              value={opt}
-                              onChange={e => handleOptionChange(qIdx, optIdx, e.target.value)}
-                            />
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
-                ))}
-
-                {/* Add Question Button */}
-                <button
-                  type="button"
-                  onClick={handleAddQuestion}
-                  disabled={questionList.length >= 15}
-                  className="w-full py-3 rounded-full font-semibold text-sm bg-[#454ADE]/15 hover:bg-[#454ADE]/25 text-[#0A0A0A] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                >
-                  <Plus className="w-4 h-4 text-[#454ADE]" />
-                  Add Question ({questionList.length}/15)
-                </button>
-
-                {/* Publish Quiz Button */}
-                <button
-                  type="submit"
-                  disabled={creatingQuiz}
-                  className="w-full py-3.5 rounded-full font-bold text-sm bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer disabled:opacity-40 transition-colors"
-                >
-                  {creatingQuiz
-                    ? 'Publishing Quiz...'
-                    : `Publish Quiz (${questionList.length} ${questionList.length === 1 ? 'Question' : 'Questions'})`}
-                </button>
-              </form>
-
-              {/* Manage Live Quizzes & Fix Answer Key + Regenerate Points */}
-              <div className="rounded-xl p-5 bg-[#FFF07C]/25 border border-[#0A0A0A]/10 flex flex-col gap-3.5 mt-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <span className="-rotate-1 inline-block px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold mb-1">
-                      Fix Live Quiz Answers &amp; Points
-                    </span>
-                    <p className="text-xs text-[#222222]/70 font-medium">
-                      Update any question&apos;s correct option &amp; recalculate student scores
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={loadExistingQuizzes}
-                    disabled={loadingExistingQuizzes}
-                    className="px-3.5 py-1.5 rounded-full bg-white/85 hover:bg-white text-[#0A0A0A] text-xs font-semibold cursor-pointer transition-colors"
-                  >
-                    {loadingExistingQuizzes ? 'Loading...' : 'Refresh'}
-                  </button>
-                </div>
-
-                {existingQuizzes.length === 0 ? (
-                  <p className="text-xs text-[#222222]/60 text-center py-4">No quizzes found.</p>
-                ) : (
-                  <div className="flex flex-col gap-2.5">
-                    {existingQuizzes.map(qz => {
-                      const isEditing = editingQuizId === qz.id
-                      return (
-                        <div key={qz.id} className="rounded-xl bg-white/90 p-3.5 flex flex-col gap-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="text-sm font-bold text-[#0A0A0A] truncate">{qz.title}</div>
-                              <div className="text-[11px] text-[#222222]/60">
-                                {new Date(qz.created_at).toLocaleString()}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditQuiz(qz.id)}
-                              className="px-3.5 py-1.5 rounded-full bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white text-xs font-bold cursor-pointer shrink-0 transition-colors"
-                            >
-                              {isEditing ? 'Close' : 'Edit Answers'}
-                            </button>
-                          </div>
-
-                          {isEditing && (
-                            <div className="border-t border-[#0A0A0A]/10 pt-3 flex flex-col gap-3">
-                              {loadingEditQuestions ? (
-                                <div className="py-4 flex items-center justify-center gap-2 text-xs text-[#222222]/60">
-                                  <Loader2 className="w-4 h-4 animate-spin" /> Loading questions...
-                                </div>
-                              ) : (
-                                <>
-                                  <div className="flex flex-col gap-2.5 max-h-96 overflow-y-auto pr-1">
-                                    {editingQuestions.map((eq, idx) => (
-                                      <div key={eq.id} className="rounded-xl bg-[#f5f5f5] p-3 flex flex-col gap-2">
-                                        <div className="flex items-start justify-between gap-2">
-                                          <p className="text-xs font-semibold text-[#0A0A0A]">
-                                            <span className="inline-block mr-1.5 px-2 py-0.5 rounded-full bg-[#0A0A0A] text-white text-[10px] font-bold">
-                                              Q{idx + 1}
-                                            </span>
-                                            {eq.question_text}
-                                          </p>
-                                          <span className="shrink-0 px-2 py-0.5 rounded-full bg-[#439775]/20 text-[#2c6e53] text-[10px] font-bold">
-                                            {String.fromCharCode(65 + eq.correct_option)}
-                                          </span>
-                                        </div>
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                                          {eq.options.map((optText, oIdx) => {
-                                            const active = eq.correct_option === oIdx
-                                            return (
-                                              <button
-                                                key={oIdx}
-                                                type="button"
-                                                onClick={() =>
-                                                  setEditingQuestions(prev =>
-                                                    prev.map(item =>
-                                                      item.id === eq.id
-                                                        ? { ...item, correct_option: oIdx }
-                                                        : item
-                                                    )
-                                                  )
-                                                }
-                                                className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs cursor-pointer transition-all border ${
-                                                  active
-                                                    ? 'bg-[#439775]/15 border-[#439775] text-[#0A0A0A] font-semibold'
-                                                    : 'bg-white border-transparent hover:border-[#0A0A0A]/15 text-[#222222]'
-                                                }`}
-                                              >
-                                                <span
-                                                  className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-bold shrink-0 ${
-                                                    active
-                                                      ? 'bg-[#439775] text-white'
-                                                      : 'bg-[#efefef] text-[#0A0A0A]'
-                                                  }`}
-                                                >
-                                                  {active ? <Check className="w-3 h-3" /> : String.fromCharCode(65 + oIdx)}
-                                                </span>
-                                                <span className="truncate flex-1">{optText}</span>
-                                              </button>
-                                            )
-                                          })}
-                                        </div>
-                                      </div>
-                                    ))}
-                                  </div>
-
-                                  <button
-                                    type="button"
-                                    disabled={savingRegrade}
-                                    onClick={handleSaveAnswersAndRegrade}
-                                    className="w-full py-2.5 rounded-full font-bold text-xs bg-[#439775] hover:opacity-95 text-white cursor-pointer disabled:opacity-40 transition-opacity"
-                                  >
-                                    {savingRegrade
-                                      ? 'Saving & Regenerating Points...'
-                                      : 'Save Answers & Regenerate Points'}
-                                  </button>
-                                </>
-                              )}
-                            </div>
                           )}
                         </div>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
+
+                        <textarea
+                          rows={2}
+                          className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE] resize-none select-text"
+                          placeholder={`Enter question ${qIdx + 1} text...`}
+                          value={q.question_text}
+                          onChange={e => handleQuestionTextChange(qIdx, e.target.value)}
+                        />
+
+                        <label className="text-[11px] font-bold uppercase text-[#222222]/70 mt-1">
+                          Options (Tick the correct answer)
+                        </label>
+                        <div className="flex flex-col gap-2.5">
+                          {q.options.map((opt, optIdx) => {
+                            const isCorrect = q.correct_option === optIdx
+                            return (
+                              <div
+                                key={optIdx}
+                                className={`flex items-center gap-2.5 rounded-xl p-1.5 transition-all ${
+                                  isCorrect ? 'bg-[#439775]/15 ring-2 ring-[#439775]' : ''
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleCorrectOptChange(qIdx, optIdx)}
+                                  title={`Mark Option ${String.fromCharCode(65 + optIdx)} as correct`}
+                                  aria-label={`Mark Option ${String.fromCharCode(65 + optIdx)} as correct`}
+                                  className={`w-9 h-9 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 cursor-pointer transition-all ${
+                                    isCorrect
+                                      ? 'bg-[#439775] text-white shadow-sm'
+                                      : 'bg-white text-[#0A0A0A]/70 hover:bg-[#439775]/15 hover:text-[#439775] border border-[#0A0A0A]/15'
+                                  }`}
+                                >
+                                  {isCorrect ? <Check className="w-4 h-4" /> : String.fromCharCode(65 + optIdx)}
+                                </button>
+                                <input
+                                  className="flex-1 bg-white rounded-xl px-4 py-2.5 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#454ADE] select-text"
+                                  placeholder={`Option ${String.fromCharCode(65 + optIdx)}`}
+                                  value={opt}
+                                  onChange={e => handleOptionChange(qIdx, optIdx, e.target.value)}
+                                />
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    ))}
+
+                    {/* Add Question Button */}
+                    <button
+                      type="button"
+                      onClick={handleAddQuestion}
+                      disabled={questionList.length >= 15}
+                      className="w-full py-3 rounded-full font-semibold text-sm bg-[#454ADE]/15 hover:bg-[#454ADE]/25 text-[#0A0A0A] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <Plus className="w-4 h-4 text-[#454ADE]" />
+                      Add Question ({questionList.length}/15)
+                    </button>
+
+                    {/* Publish / Schedule Quiz Button */}
+                    <button
+                      type="submit"
+                      disabled={creatingQuiz}
+                      className="w-full py-3.5 rounded-full font-bold text-sm bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer disabled:opacity-40 transition-colors"
+                    >
+                      {creatingQuiz
+                        ? 'Saving Quiz...'
+                        : !publishLive
+                        ? `Save Draft for ${formatISTDateLabel(scheduledDate)} (${questionList.length} Qs)`
+                        : scheduledDate > getISTDateOffset(0)
+                        ? `Schedule Auto-Live for ${formatISTDateLabel(scheduledDate)} (${questionList.length} Qs)`
+                        : `Publish Live Quiz (${questionList.length} ${questionList.length === 1 ? 'Question' : 'Questions'})`}
+                    </button>
+                  </form>
+                </div>
+              </AdminQuizManager>
             </motion.div>
           )}
 

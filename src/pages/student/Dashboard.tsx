@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import {
+  fetchActiveStudentQuizzes,
   isQuizCurrentlyActive,
   startQuizAttempt,
   submitQuizAttemptDelayed,
@@ -10,6 +11,7 @@ import {
   getWeeklyLeaderboard,
   getMyWeeklyRank,
   type QuizScheduleStatus,
+  type StudentQuizRow,
   type WeeklyRankedStudent,
 } from '@/lib/quiz-backend'
 import { 
@@ -67,6 +69,7 @@ interface Quiz {
   title: string
   duration_minutes?: number
   created_at: string
+  scheduled_date?: string
   isToday?: boolean
   attempted?: boolean
   attemptId?: string | null
@@ -156,22 +159,28 @@ export default function StudentDashboard() {
 
   const currentTab = navItems[activeTabIdx]?.tabId || 'home'
 
-  const mapQuizList = useCallback((qzList: any[] | null, attempts: any[] | null, studentId: string): Quiz[] => {
+  const mapQuizList = useCallback((qzList: StudentQuizRow[] | null, attempts: any[] | null, studentId: string): Quiz[] => {
     const todayIST = getISTDateStr()
     const attemptMap = new Map(attempts?.map(a => [a.quiz_id, a]) || [])
-    return (qzList || []).map(q => {
-      const attempt = attemptMap.get(q.id)
-      const isToday = getISTDateStr(new Date(q.created_at)) === todayIST
-      const localStarted = localStorage.getItem(`quiz_started_${q.id}_${studentId}`) === 'true'
-      return {
-        ...q,
-        isToday,
-        attempted: Boolean(attempt) || localStarted,
-        attemptId: attempt?.id ?? null,
-        resultRevealed: Boolean(attempt?.result_revealed),
-        score: attempt?.score ?? null,
-      }
-    })
+    return (qzList || [])
+      .filter(q => {
+        const quizDateIST = q.scheduled_date || getISTDateStr(new Date(q.created_at))
+        return quizDateIST <= todayIST
+      })
+      .map(q => {
+        const attempt = attemptMap.get(q.id)
+        const quizDateIST = q.scheduled_date || getISTDateStr(new Date(q.created_at))
+        const isToday = quizDateIST === todayIST
+        const localStarted = localStorage.getItem(`quiz_started_${q.id}_${studentId}`) === 'true'
+        return {
+          ...q,
+          isToday,
+          attempted: Boolean(attempt) || localStarted,
+          attemptId: attempt?.id ?? null,
+          resultRevealed: Boolean(attempt?.result_revealed),
+          score: attempt?.score ?? null,
+        }
+      })
   }, [])
 
   useEffect(() => {
@@ -224,11 +233,7 @@ export default function StudentDashboard() {
         getWeeklyLeaderboard().catch(() => []),
         getMyWeeklyRank(user.id).catch(() => null),
         isQuizCurrentlyActive().catch(() => null),
-        supabase
-          .from('quizzes')
-          .select('id, title, duration_minutes, created_at')
-          .eq('is_active', true)
-          .order('created_at', { ascending: false }),
+        fetchActiveStudentQuizzes().catch(() => ({ quizzes: [] as StudentQuizRow[], missingScheduleColumn: false })),
         supabase
           .from('attempts')
           .select('id, quiz_id, score, result_revealed')
@@ -252,7 +257,7 @@ export default function StudentDashboard() {
       })
 
       if (schedRes) setScheduleStatus(schedRes)
-      setQuizzes(mapQuizList(qzRes.data, attemptsRes.data, user.id))
+      setQuizzes(mapQuizList(qzRes.quizzes, attemptsRes.data, user.id))
       const initialMsgs = msgsRes.data || []
       setCommunityMessages(initialMsgs)
 
@@ -287,13 +292,9 @@ export default function StudentDashboard() {
   }, [])
 
   const refreshQuizzes = useCallback(async (studentId: string) => {
-    const [schedRes, { data: qzList }, { data: attempts }, popupRes] = await Promise.all([
+    const [schedRes, qzRes, { data: attempts }, popupRes] = await Promise.all([
       isQuizCurrentlyActive().catch(() => null),
-      supabase
-        .from('quizzes')
-        .select('id, title, duration_minutes, created_at')
-        .eq('is_active', true)
-        .order('created_at', { ascending: false }),
+      fetchActiveStudentQuizzes().catch(() => ({ quizzes: [] as StudentQuizRow[], missingScheduleColumn: false })),
       supabase
         .from('attempts')
         .select('id, quiz_id, score, result_revealed')
@@ -303,7 +304,7 @@ export default function StudentDashboard() {
 
     if (schedRes) setScheduleStatus(schedRes)
     if (popupRes) todayPopupRef.current = popupRes.config
-    setQuizzes(mapQuizList(qzList, attempts, studentId))
+    setQuizzes(mapQuizList(qzRes.quizzes, attempts, studentId))
   }, [mapQuizList])
 
   const refreshCommunity = useCallback(async (studentId: string, activeTab: TabId) => {
