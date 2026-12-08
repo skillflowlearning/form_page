@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
@@ -83,7 +83,6 @@ export default function AdminDashboard() {
   const [publishLive, setPublishLive] = useState<boolean>(true)
   const [questionList, setQuestionList] = useState<QuestionDraft[]>([createEmptyQuestion()])
   const [creatingQuiz, setCreatingQuiz] = useState(false)
-  const createQuizSectionRef = useRef<HTMLDivElement | null>(null)
 
   // Smart Bulk Paste & Auto-Align
   const [rawPasteText, setRawPasteText] = useState('')
@@ -253,13 +252,6 @@ export default function AdminDashboard() {
     } finally {
       setLoadingExistingQuizzes(false)
     }
-  }, [])
-
-  const handleSelectCreateForDate = useCallback((dateStr: string) => {
-    setScheduledDate(dateStr)
-    setTimeout(() => {
-      createQuizSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }, 50)
   }, [])
 
   const handleAdminToggleReaction = async (
@@ -846,32 +838,21 @@ export default function AdminDashboard() {
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
-              className="flex flex-col gap-5 max-w-2xl mx-auto pb-8"
+              className="flex flex-col gap-6 max-w-2xl mx-auto pb-8"
             >
-              <AdminQuizManager
-                quizzes={existingQuizzes}
-                loadingQuizzes={loadingExistingQuizzes}
-                missingScheduleColumn={missingScheduleColumn}
-                editingQuizId={editingQuizId}
-                onRefresh={loadExistingQuizzes}
-                onSelectCreateForDate={handleSelectCreateForDate}
-                onOpenEditQuiz={setEditingQuizId}
-                onLeaderboardRefresh={refreshAdminLeaderboard}
-                showToast={showToast}
-              >
-                {/* Create / Schedule New Quiz Section */}
-                <div ref={createQuizSectionRef} className="flex flex-col gap-4 pt-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">Create / Schedule Quiz</h2>
-                      <p className="text-xs text-[#222222]/60 mt-1">
-                        Add 1 to 15 questions for Today or Next 3 Days &amp; publish live or save as draft
-                      </p>
-                    </div>
-                    <span className="-rotate-2 px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-bold shrink-0">
-                      {questionList.length} / 15 Qs
-                    </span>
+              {/* Create / Schedule New Quiz Section */}
+              <div className="flex flex-col gap-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">Create / Schedule Quiz</h2>
+                    <p className="text-xs text-[#222222]/60 mt-1">
+                      Add 1 to 15 questions for Today or Next 3 Days (opens 6:00 PM IST)
+                    </p>
                   </div>
+                  <span className="-rotate-2 px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-bold shrink-0">
+                    {questionList.length} / 15 Qs
+                  </span>
+                </div>
 
                   <form onSubmit={handleCreateQuiz} className="flex flex-col gap-4">
                     {/* Quiz Metadata Card: Title + Timer Duration + 3-Day Schedule + Live Mode */}
@@ -946,7 +927,7 @@ export default function AdminDashboard() {
                                   : 'bg-white/85 text-[#0A0A0A] border-[#0A0A0A]/10'
                               }`}
                             >
-                              {scheduledDate > getISTDateOffset(0) ? 'Auto-Live on Date' : 'Live Now'}
+                              {scheduledDate > getISTDateOffset(0) ? 'Auto-Live at 6 PM' : 'Live Now'}
                             </button>
                             <button
                               type="button"
@@ -1237,7 +1218,17 @@ export default function AdminDashboard() {
                     </button>
                   </form>
                 </div>
-              </AdminQuizManager>
+
+              <AdminQuizManager
+                quizzes={existingQuizzes}
+                loadingQuizzes={loadingExistingQuizzes}
+                missingScheduleColumn={missingScheduleColumn}
+                editingQuizId={editingQuizId}
+                onRefresh={loadExistingQuizzes}
+                onOpenEditQuiz={setEditingQuizId}
+                onLeaderboardRefresh={refreshAdminLeaderboard}
+                showToast={showToast}
+              />
             </motion.div>
           )}
 

@@ -1,14 +1,10 @@
 import { useEffect, useState, useRef } from 'react'
 import {
-  Calendar,
   Check,
   Clock,
   Edit3,
   Loader2,
-  PauseCircle,
-  PlayCircle,
   Plus,
-  Radio,
   RefreshCw,
   RotateCcw,
   Save,
@@ -35,11 +31,9 @@ interface AdminQuizManagerProps {
   missingScheduleColumn: boolean
   editingQuizId: string | null
   onRefresh: () => Promise<void>
-  onSelectCreateForDate: (dateStr: string) => void
   onOpenEditQuiz: (quizId: string | null) => void
   onLeaderboardRefresh: () => Promise<void>
   showToast: (type: 'success' | 'error', text: string) => void
-  children?: React.ReactNode
 }
 
 const createEmptyEditQuestion = (): EditableQuestionInput => ({
@@ -54,11 +48,9 @@ export function AdminQuizManager({
   missingScheduleColumn,
   editingQuizId,
   onRefresh,
-  onSelectCreateForDate,
   onOpenEditQuiz,
   onLeaderboardRefresh,
   showToast,
-  children,
 }: AdminQuizManagerProps) {
   const daySlots = getNext3DaySlots()
   const todayIST = daySlots[0].dateStr
@@ -174,7 +166,7 @@ export function AdminQuizManager({
         'success',
         nextActive
           ? isFuture
-            ? `"${quiz.title}" set to Auto-Live on ${formatISTDateLabel(quiz.scheduled_date)}.`
+            ? `"${quiz.title}" set to Auto-Live on ${formatISTDateLabel(quiz.scheduled_date)} (6:00 PM IST).`
             : `"${quiz.title}" is now LIVE for students!`
           : `"${quiz.title}" paused (moved to Draft).`
       )
@@ -264,7 +256,6 @@ export function AdminQuizManager({
       })
 
       setDeletedQuestionIds([])
-      // Reload fresh question IDs so newly inserted questions have real DB ids
       const { data: freshQs } = await supabase
         .from('questions')
         .select('id, question_text, options, correct_option')
@@ -301,7 +292,7 @@ export function AdminQuizManager({
           'success',
           editIsActive
             ? editScheduledDate > todayIST
-              ? `Updated & scheduled Auto-Live for ${formatISTDateLabel(editScheduledDate)}!`
+              ? `Updated & scheduled Auto-Live for ${formatISTDateLabel(editScheduledDate)} (6:00 PM IST)!`
               : `Updated & LIVE for ${formatISTDateLabel(editScheduledDate)}!`
             : `Saved as Draft for ${formatISTDateLabel(editScheduledDate)}.`
         )
@@ -320,7 +311,7 @@ export function AdminQuizManager({
       await deleteQuizById(editingQuizId)
       onOpenEditQuiz(null)
       await Promise.all([onRefresh(), onLeaderboardRefresh()])
-      showToast('success', 'Quiz deleted.')
+      showToast('success', 'Quiz deleted from Supabase database.')
     } catch (err: any) {
       showToast('error', err?.message || 'Failed to delete quiz.')
     } finally {
@@ -337,7 +328,7 @@ export function AdminQuizManager({
       }
       setConfirmRowDeleteId(null)
       await Promise.all([onRefresh(), onLeaderboardRefresh()])
-      showToast('success', `Deleted "${quiz.title}" from Supabase.`)
+      showToast('success', `Deleted "${quiz.title}" from Supabase database.`)
     } catch (err: any) {
       showToast('error', err?.message || 'Failed to delete quiz.')
     } finally {
@@ -352,25 +343,31 @@ export function AdminQuizManager({
     const ids = pastQuizzes.map(q => q.id)
     setClearingPast(true)
     try {
-      await deleteQuizzesByIds(ids)
+      const deletedCount = await deleteQuizzesByIds(ids)
       if (editingQuizId && ids.includes(editingQuizId)) {
         onOpenEditQuiz(null)
       }
       setConfirmClearPast(false)
       await Promise.all([onRefresh(), onLeaderboardRefresh()])
-      showToast('success', `Cleared ${ids.length} old quiz${ids.length > 1 ? 'zes' : ''} from Supabase!`)
+      showToast('success', `Deleted ${deletedCount} old quiz${deletedCount > 1 ? 'zes' : ''} from Supabase!`)
     } catch (err: any) {
-      showToast('error', err?.message || 'Failed to clear old quizzes.')
+      showToast('error', err?.message || 'Failed to delete old quizzes.')
     } finally {
       setClearingPast(false)
     }
   }
 
   const getQuizStatusMeta = (q: AdminQuizSummary) => {
+    if (q.scheduled_date < todayIST) {
+      return {
+        label: 'OLD / DONE',
+        badgeClass: 'bg-[#0A0A0A]/12 text-[#0A0A0A]/75',
+      }
+    }
     if (!q.is_active) {
       return {
         label: 'DRAFT',
-        badgeClass: 'bg-[#FFF07C]/80 text-[#0A0A0A]',
+        badgeClass: 'bg-[#FFF07C] text-[#0A0A0A]',
       }
     }
     if (q.scheduled_date === todayIST) {
@@ -379,185 +376,25 @@ export function AdminQuizManager({
         badgeClass: 'bg-[#439775] text-white',
       }
     }
-    if (q.scheduled_date > todayIST) {
-      return {
-        label: 'AUTO-LIVE',
-        badgeClass: 'bg-[#454ADE] text-white',
-      }
-    }
     return {
-      label: 'PAST',
-      badgeClass: 'bg-[#0A0A0A]/15 text-[#0A0A0A]/70',
+      label: 'AUTO-LIVE',
+      badgeClass: 'bg-[#454ADE] text-white',
     }
   }
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Migration Hint if scheduled_date column hasn't been added yet */}
       {missingScheduleColumn && (
         <div className="rounded-xl px-4 py-3 bg-[#FFF07C]/70 border border-[#0A0A0A]/15 text-xs font-semibold text-[#0A0A0A]">
-          Next 3 Days scheduling &amp; automatic live enable karne ke liye Supabase SQL Editor mein{' '}
+          Next 3 Days scheduling enable karne ke liye Supabase SQL Editor mein{' '}
           <code className="font-mono bg-white/80 px-1.5 py-0.5 rounded">012_scheduled_quizzes_3days.sql</code>{' '}
-          run karo (100% free — server IST time par auto-live hota hai).
+          aur{' '}
+          <code className="font-mono bg-white/80 px-1.5 py-0.5 rounded">013_fix_old_quizzes_and_delete_rpc.sql</code>{' '}
+          run karo.
         </div>
       )}
 
-      {/* 1. NEXT 3 DAYS SCHEDULE & LIVE BOARD */}
-      <div className="rounded-2xl p-5 bg-[#454ADE]/10 border border-[#454ADE]/20 flex flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <span className="-rotate-1 inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold mb-1.5">
-              <Calendar className="w-3.5 h-3.5 text-[#FFF07C]" />
-              Next 3 Days Quiz Schedule &amp; Live Control
-            </span>
-            <p className="text-xs text-[#222222]/70 font-medium">
-              Update Q&amp;A and schedule quizzes up to 3 days ahead (IST). Auto-Live quizzes unlock automatically on their date — 100% free.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={loadingQuizzes}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/90 hover:bg-white text-[#0A0A0A] text-xs font-semibold cursor-pointer transition-colors shadow-xs"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingQuizzes ? 'animate-spin' : ''}`} />
-            {loadingQuizzes ? 'Loading...' : 'Refresh'}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {daySlots.map(slot => {
-            const dayQuizzes = quizzes.filter(q => q.scheduled_date === slot.dateStr)
-            const hasActive = dayQuizzes.some(q => q.is_active)
-
-            return (
-              <div
-                key={slot.dateStr}
-                className={`rounded-xl p-4 bg-white/95 border flex flex-col justify-between gap-3 transition-all ${
-                  slot.isToday
-                    ? 'border-[#439775]/45 shadow-xs'
-                    : 'border-[#0A0A0A]/10'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-bold text-[#0A0A0A] flex items-center gap-1.5">
-                      <span>{slot.shortLabel}</span>
-                      <span className="text-[#222222]/50 font-semibold">• {slot.displayDate}</span>
-                    </div>
-                  </div>
-                  {dayQuizzes.length === 0 ? (
-                    <span className="px-2.5 py-0.5 rounded-full bg-[#f0f0f0] text-[#222222]/60 text-[10px] font-bold">
-                      EMPTY
-                    </span>
-                  ) : hasActive ? (
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 ${
-                        slot.isToday ? 'bg-[#439775] text-white' : 'bg-[#454ADE] text-white'
-                      }`}
-                    >
-                      <Radio className="w-2.5 h-2.5" />
-                      {slot.isToday ? 'LIVE TODAY' : 'AUTO-LIVE'}
-                    </span>
-                  ) : (
-                    <span className="px-2.5 py-0.5 rounded-full bg-[#FFF07C] text-[#0A0A0A] text-[10px] font-bold">
-                      DRAFT
-                    </span>
-                  )}
-                </div>
-
-                {dayQuizzes.length > 0 ? (
-                  <div className="flex flex-col gap-2">
-                    {dayQuizzes.map(qz => {
-                      const isEditing = editingQuizId === qz.id
-                      const isToggling = togglingId === qz.id
-                      return (
-                        <div
-                          key={qz.id}
-                          className={`rounded-xl p-2.5 border flex flex-col gap-2 ${
-                            isEditing
-                              ? 'bg-[#454ADE]/8 border-[#454ADE]/40'
-                              : 'bg-[#f7f7f7] border-transparent'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs sm:text-sm font-bold text-[#0A0A0A] truncate">
-                              {qz.title}
-                            </div>
-                            <div className="text-[11px] text-[#222222]/60 font-medium">
-                              {qz.duration_minutes} min • {qz.question_count} Qs
-                            </div>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={isToggling}
-                              onClick={() => handleToggleLive(qz)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-50 ${
-                                qz.is_active
-                                  ? 'bg-[#439775]/15 hover:bg-[#439775]/25 text-[#2c6e53]'
-                                  : 'bg-[#0A0A0A] hover:opacity-90 text-white'
-                              }`}
-                            >
-                              {isToggling ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : qz.is_active ? (
-                                <PauseCircle className="w-3 h-3" />
-                              ) : (
-                                <PlayCircle className="w-3 h-3" />
-                              )}
-                              {qz.is_active
-                                ? slot.isToday
-                                  ? 'Live (Pause)'
-                                  : 'Auto-Live (Pause)'
-                                : slot.isToday
-                                ? 'Go Live'
-                                : 'Enable Auto-Live'}
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => onOpenEditQuiz(isEditing ? null : qz.id)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer transition-colors ${
-                                isEditing
-                                  ? 'bg-[#454ADE] text-white'
-                                  : 'bg-white hover:bg-[#efefef] text-[#0A0A0A] border border-[#0A0A0A]/15'
-                              }`}
-                            >
-                              <Edit3 className="w-3 h-3" />
-                              {isEditing ? 'Editing' : 'Edit Q&A'}
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })}
-
-                    <button
-                      type="button"
-                      onClick={() => onSelectCreateForDate(slot.dateStr)}
-                      className="text-[11px] font-bold text-[#454ADE] hover:underline text-left w-fit cursor-pointer"
-                    >
-                      + Add another quiz for {slot.shortLabel}
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => onSelectCreateForDate(slot.dateStr)}
-                    className="w-full py-2.5 px-3 rounded-xl border border-dashed border-[#454ADE]/40 bg-[#454ADE]/5 hover:bg-[#454ADE]/12 text-[#454ADE] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Schedule Quiz for {slot.shortLabel}
-                  </button>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      </div>
-
-      {/* 2. FOCUSED FULL Q&A, ANSWER KEY & SCHEDULE EDITOR */}
+      {/* FOCUSED FULL Q&A, ANSWER KEY & SCHEDULE EDITOR */}
       {editingQuizId && (
         <div
           ref={editorSectionRef}
@@ -655,7 +492,7 @@ export function AdminQuizManager({
                 {/* Schedule Date Selector (Today + Next 3 Days) */}
                 <div>
                   <label className="text-[11px] font-bold uppercase text-[#0A0A0A]/75 block mb-1.5">
-                    Scheduled Day (IST)
+                    Scheduled Day (IST • Opens 6:00 PM)
                   </label>
                   <div className="flex flex-wrap gap-2">
                     {daySlots.map(slot => {
@@ -677,7 +514,7 @@ export function AdminQuizManager({
                     })}
                     {!daySlots.some(s => s.dateStr === editScheduledDate) && (
                       <span className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#FFF07C] text-[#0A0A0A]">
-                        Selected: {formatISTDateLabel(editScheduledDate)}
+                        Past Date: {formatISTDateLabel(editScheduledDate)}
                       </span>
                     )}
                   </div>
@@ -695,7 +532,7 @@ export function AdminQuizManager({
                           : 'bg-white text-[#222222]/70 border border-[#0A0A0A]/15'
                       }`}
                     >
-                      {editScheduledDate > todayIST ? 'Auto-Live on Date' : 'Live for Students'}
+                      {editScheduledDate > todayIST ? 'Auto-Live at 6 PM' : 'Live for Students'}
                     </button>
                     <button
                       type="button"
@@ -926,25 +763,33 @@ export function AdminQuizManager({
         </div>
       )}
 
-      {/* Optional Create New Quiz Form slot */}
-      {children}
-
-      {/* 3. ALL QUIZZES LIST (INCLUDING PAST QUIZZES & CLEANUP) */}
-      <div className="rounded-xl p-5 bg-[#FFF07C]/25 border border-[#0A0A0A]/10 flex flex-col gap-3.5">
-        <div className="flex flex-wrap items-start justify-between gap-2.5">
+      {/* MANAGE QUIZZES & OLD QUIZ CLEANUP */}
+      <div className="rounded-2xl p-5 bg-[#FFF07C]/25 border border-[#0A0A0A]/10 flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <span className="-rotate-1 inline-block px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold mb-1">
-              All Quizzes &amp; Old Quiz Cleanup
-            </span>
+            <div className="flex items-center gap-2 flex-wrap mb-1">
+              <span className="-rotate-1 inline-block px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold">
+                Manage Quizzes &amp; Cleanup
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-white text-[#0A0A0A] text-[11px] font-bold border border-[#0A0A0A]/10">
+                {quizzes.length} total
+              </span>
+            </div>
             <p className="text-xs text-[#222222]/70 font-medium">
-              Update Q&amp;A, toggle Live/Draft, or delete completed quizzes anytime to save Supabase storage (student total scores stay saved).
+              Update Q&amp;A, toggle Live/Draft, or delete old quizzes from Supabase (student total scores stay saved).
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <span className="px-2.5 py-1 rounded-full bg-white/85 text-[#0A0A0A] text-[11px] font-bold">
-              {quizzes.length} total
-            </span>
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={loadingQuizzes}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white hover:bg-white/80 text-[#0A0A0A] text-xs font-semibold cursor-pointer border border-[#0A0A0A]/10 transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingQuizzes ? 'animate-spin' : ''}`} />
+              {loadingQuizzes ? 'Loading...' : 'Refresh'}
+            </button>
 
             {pastQuizzes.length > 0 && (
               confirmClearPast ? (
@@ -953,16 +798,16 @@ export function AdminQuizManager({
                     type="button"
                     disabled={clearingPast}
                     onClick={handleClearPastQuizzes}
-                    className="px-3 py-1 rounded-full bg-[#FF0F67] hover:opacity-90 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                    className="px-3 py-1.5 rounded-full bg-[#FF0F67] hover:opacity-90 text-white text-xs font-bold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
                   >
                     {clearingPast ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
-                    {clearingPast ? 'Clearing...' : `Confirm Delete (${pastQuizzes.length})`}
+                    {clearingPast ? 'Deleting...' : `Confirm Delete (${pastQuizzes.length})`}
                   </button>
                   <button
                     type="button"
                     disabled={clearingPast}
                     onClick={() => setConfirmClearPast(false)}
-                    className="px-2.5 py-1 rounded-full bg-white text-[#0A0A0A] text-[11px] font-semibold cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-full bg-white text-[#0A0A0A] text-xs font-semibold cursor-pointer border border-[#0A0A0A]/10"
                   >
                     Cancel
                   </button>
@@ -971,10 +816,10 @@ export function AdminQuizManager({
                 <button
                   type="button"
                   onClick={() => setConfirmClearPast(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FF0F67]/15 hover:bg-[#FF0F67]/25 text-[#FF0F67] text-[11px] font-bold cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FF0F67]/15 hover:bg-[#FF0F67]/25 text-[#FF0F67] text-xs font-bold cursor-pointer transition-colors"
                 >
-                  <Trash2 className="w-3 h-3" />
-                  Delete Old Quizzes ({pastQuizzes.length})
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Old ({pastQuizzes.length})
                 </button>
               )
             )}
@@ -982,57 +827,66 @@ export function AdminQuizManager({
         </div>
 
         {quizzes.length === 0 ? (
-          <p className="text-xs text-[#222222]/60 text-center py-4">No quizzes found.</p>
+          <p className="text-xs text-[#222222]/60 text-center py-6 bg-white/60 rounded-xl">
+            No quizzes found. Create or schedule a quiz above.
+          </p>
         ) : (
-          <div className="flex flex-col gap-2 max-h-80 overflow-y-auto pr-1">
+          <div className="flex flex-col gap-2.5 max-h-96 overflow-y-auto pr-1">
             {quizzes.map(qz => {
               const meta = getQuizStatusMeta(qz)
+              const isPast = qz.scheduled_date < todayIST
+              const isFuture = qz.scheduled_date > todayIST
               const isEditing = editingQuizId === qz.id
               const isToggling = togglingId === qz.id
               const isConfirmingRowDel = confirmRowDeleteId === qz.id
               const isDeletingRow = deletingRowId === qz.id
+
               return (
                 <div
                   key={qz.id}
-                  className="rounded-xl bg-white/95 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  className="rounded-xl bg-white p-3.5 border border-[#0A0A0A]/8 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${meta.badgeClass}`}>
+                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wide ${meta.badgeClass}`}>
                         {meta.label}
                       </span>
-                      <span className="text-xs sm:text-sm font-bold text-[#0A0A0A] truncate">
+                      <span className="text-sm font-bold text-[#0A0A0A] truncate">
                         {qz.title}
                       </span>
                     </div>
-                    <div className="text-[11px] text-[#222222]/60 mt-0.5 font-medium">
-                      Date: {formatISTDateLabel(qz.scheduled_date)} • {qz.duration_minutes}m • {qz.question_count} Qs
+                    <div className="text-[11px] text-[#222222]/60 mt-1 font-medium">
+                      {formatISTDateLabel(qz.scheduled_date)} • {qz.duration_minutes}m • {qz.question_count} Qs
+                      {isFuture && qz.is_active ? ' • Opens 6:00 PM IST' : ''}
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isToggling}
-                      onClick={() => handleToggleLive(qz)}
-                      className={`px-3 py-1.5 rounded-full text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-50 ${
-                        qz.is_active
-                          ? 'bg-[#439775]/15 hover:bg-[#439775]/25 text-[#2c6e53]'
-                          : 'bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white'
-                      }`}
-                    >
-                      {isToggling ? '...' : qz.is_active ? 'Pause' : 'Go Live'}
-                    </button>
+                    {!isPast && (
+                      <button
+                        type="button"
+                        disabled={isToggling}
+                        onClick={() => handleToggleLive(qz)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-colors disabled:opacity-50 ${
+                          qz.is_active
+                            ? 'bg-[#439775]/15 hover:bg-[#439775]/25 text-[#2c6e53]'
+                            : 'bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white'
+                        }`}
+                      >
+                        {isToggling ? '...' : qz.is_active ? 'Pause' : 'Go Live'}
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => onOpenEditQuiz(isEditing ? null : qz.id)}
-                      className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold cursor-pointer transition-colors ${
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer transition-colors ${
                         isEditing
                           ? 'bg-[#454ADE] text-white'
                           : 'bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white'
                       }`}
                     >
-                      {isEditing ? 'Close Editor' : 'Edit Q&A'}
+                      {isEditing ? 'Close' : 'Edit Q&A'}
                     </button>
 
                     {isConfirmingRowDel ? (
@@ -1041,7 +895,7 @@ export function AdminQuizManager({
                           type="button"
                           disabled={isDeletingRow}
                           onClick={() => handleDeleteRowQuiz(qz)}
-                          className="px-2.5 py-1.5 rounded-full bg-[#FF0F67] hover:opacity-90 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          className="px-3 py-1.5 rounded-full bg-[#FF0F67] hover:opacity-90 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                         >
                           {isDeletingRow ? '...' : 'Confirm'}
                         </button>
@@ -1049,7 +903,7 @@ export function AdminQuizManager({
                           type="button"
                           disabled={isDeletingRow}
                           onClick={() => setConfirmRowDeleteId(null)}
-                          className="px-2.5 py-1.5 rounded-full bg-[#f0f0f0] text-[#0A0A0A] text-[11px] font-semibold cursor-pointer"
+                          className="px-2.5 py-1.5 rounded-full bg-[#f0f0f0] text-[#0A0A0A] text-xs font-semibold cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -1058,11 +912,11 @@ export function AdminQuizManager({
                       <button
                         type="button"
                         onClick={() => setConfirmRowDeleteId(qz.id)}
-                        title="Delete quiz"
+                        title="Delete quiz from database"
                         aria-label={`Delete ${qz.title}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#FF0F67]/12 hover:bg-[#FF0F67]/22 text-[#FF0F67] text-[11px] font-bold cursor-pointer transition-colors"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#FF0F67]/12 hover:bg-[#FF0F67]/22 text-[#FF0F67] text-xs font-bold cursor-pointer transition-colors"
                       >
-                        <Trash2 className="w-3 h-3" />
+                        <Trash2 className="w-3.5 h-3.5" />
                         Delete
                       </button>
                     )}

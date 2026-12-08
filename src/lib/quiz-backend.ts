@@ -640,18 +640,53 @@ export async function updateQuizWithQuestionsAndRegrade(params: {
 }
 
 /**
- * Admin-only: Delete a quiz (cascades to its questions and attempts).
+ * Admin-only: Delete one or more quizzes (+ questions & attempts) reliably from Supabase.
+ * Uses admin_delete_quizzes RPC first, with verified direct DELETE fallback.
  */
-export async function deleteQuizById(quizId: string): Promise<void> {
-  const { error } = await supabase.from('quizzes').delete().eq('id', quizId)
-  if (error) throw error
+export async function deleteQuizzesByIds(quizIds: string[]): Promise<number> {
+  if (quizIds.length === 0) return 0
+
+  const { data: rpcData, error: rpcError } = await supabase.rpc('admin_delete_quizzes', {
+    p_quiz_ids: quizIds,
+  })
+
+  if (!rpcError) {
+    return Number((rpcData as { deleted_count?: number } | null)?.deleted_count ?? quizIds.length)
+  }
+
+  const msg = String(rpcError.message || '').toLowerCase()
+  const isMissingRpc =
+    rpcError.code === 'PGRST202' ||
+    rpcError.code === '42883' ||
+    msg.includes('admin_delete_quizzes')
+
+  if (!isMissingRpc) {
+    throw rpcError
+  }
+
+  // Fallback: direct delete with .select('id') to verify rows were actually removed in DB
+  await supabase.from('attempts').delete().in('quiz_id', quizIds)
+  await supabase.from('questions').delete().in('quiz_id', quizIds)
+
+  const { data: deletedRows, error: delErr } = await supabase
+    .from('quizzes')
+    .delete()
+    .in('id', quizIds)
+    .select('id')
+
+  if (delErr) throw delErr
+  if (!deletedRows || deletedRows.length === 0) {
+    throw new Error(
+      'Delete blocked by database policy. Run 013_fix_old_quizzes_and_delete_rpc.sql in Supabase SQL Editor.'
+    )
+  }
+
+  return deletedRows.length
 }
 
 /**
- * Admin-only: Bulk delete multiple quizzes (e.g. completed past quizzes to free Supabase storage).
+ * Admin-only: Delete a single quiz (+ questions & attempts) from Supabase.
  */
-export async function deleteQuizzesByIds(quizIds: string[]): Promise<void> {
-  if (quizIds.length === 0) return
-  const { error } = await supabase.from('quizzes').delete().in('id', quizIds)
-  if (error) throw error
+export async function deleteQuizById(quizId: string): Promise<void> {
+  await deleteQuizzesByIds([quizId])
 }

@@ -3,15 +3,18 @@
 -- Run in Supabase SQL Editor (100% Free — Server-time IST enforced)
 -- ============================================================
 
--- 1. Add scheduled_date (IST calendar date) to public.quizzes
+-- 1. Add scheduled_date (IST calendar date) to public.quizzes safely without overwriting past quizzes
 ALTER TABLE public.quizzes
-  ADD COLUMN IF NOT EXISTS scheduled_date date NOT NULL
-  DEFAULT ((now() AT TIME ZONE 'Asia/Kolkata')::date);
+  ADD COLUMN IF NOT EXISTS scheduled_date date;
 
--- Backfill any rows created before this column existed
+-- Backfill existing rows with their actual IST creation date before setting NOT NULL DEFAULT
 UPDATE public.quizzes
 SET scheduled_date = (created_at AT TIME ZONE 'Asia/Kolkata')::date
 WHERE scheduled_date IS NULL;
+
+ALTER TABLE public.quizzes
+  ALTER COLUMN scheduled_date SET DEFAULT ((now() AT TIME ZONE 'Asia/Kolkata')::date),
+  ALTER COLUMN scheduled_date SET NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_quizzes_scheduled_date
   ON public.quizzes(scheduled_date);
