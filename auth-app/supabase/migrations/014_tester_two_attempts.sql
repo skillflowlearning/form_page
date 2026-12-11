@@ -1,7 +1,7 @@
 -- ============================================================
--- MIGRATION 014: Allow 2 Attempts for kshitizsinghgkp@gmail.com
---   - 1st test attempt: allowed ANYTIME on today's quiz (even outside window)
---   - 2nd attempt: regular daily window attempt just like all other students
+-- MIGRATION 014: Allow 3 Attempts for kshitizsinghgkp@gmail.com
+--   - Up to 2 test attempts allowed ANYTIME on today's quiz (even outside window)
+--   - 1 regular attempt during the daily window just like all other students
 --   - All other students remain strictly 1 attempt during daily window
 -- Run in Supabase SQL Editor
 -- ============================================================
@@ -10,7 +10,7 @@
 ALTER TABLE public.attempts
   ADD COLUMN IF NOT EXISTS attempt_mode text NOT NULL DEFAULT 'regular';
 
--- 2. Update start_quiz_attempt to grant kshitizsinghgkp@gmail.com 1 anytime + 1 regular attempt
+-- 2. Update start_quiz_attempt to grant kshitizsinghgkp@gmail.com 2 anytime + 1 regular attempts
 CREATE OR REPLACE FUNCTION public.start_quiz_attempt(p_quiz_id uuid)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -34,8 +34,8 @@ DECLARE
   v_duration_end timestamptz;
   v_effective_end timestamptz;
   v_total_attempts integer := 0;
-  v_anytime_used boolean := false;
-  v_regular_used boolean := false;
+  v_anytime_count integer := 0;
+  v_regular_count integer := 0;
   v_selected_mode text := 'regular';
 BEGIN
   IF v_user_id IS NULL THEN
@@ -51,9 +51,9 @@ BEGIN
 
   SELECT
     COUNT(*)::integer,
-    COALESCE(BOOL_OR(attempt_mode = 'anytime'), false),
-    COALESCE(BOOL_OR(attempt_mode <> 'anytime'), false)
-  INTO v_total_attempts, v_anytime_used, v_regular_used
+    COUNT(*) FILTER (WHERE attempt_mode = 'anytime')::integer,
+    COUNT(*) FILTER (WHERE attempt_mode <> 'anytime')::integer
+  INTO v_total_attempts, v_anytime_count, v_regular_count
   FROM public.attempts
   WHERE student_id = v_user_id AND quiz_id = p_quiz_id;
 
@@ -61,8 +61,8 @@ BEGIN
     RETURN jsonb_build_object('allowed', false, 'reason', 'Quiz already attempted');
   END IF;
 
-  IF v_is_tester AND v_total_attempts >= 2 THEN
-    RETURN jsonb_build_object('allowed', false, 'reason', 'Quiz already attempted (2/2 attempts used)');
+  IF v_is_tester AND v_total_attempts >= 3 THEN
+    RETURN jsonb_build_object('allowed', false, 'reason', 'Quiz already attempted (3/3 attempts used)');
   END IF;
 
   SELECT duration_minutes, is_active, created_at, scheduled_date
@@ -99,12 +99,12 @@ BEGIN
   v_in_window := (v_now_ist::time >= v_window_start AND v_now_ist::time < v_window_end);
 
   IF NOT v_in_window THEN
-    IF v_is_tester AND NOT v_anytime_used THEN
+    IF v_is_tester AND v_anytime_count < 2 THEN
       v_selected_mode := 'anytime';
-    ELSIF v_is_tester AND v_anytime_used THEN
+    ELSIF v_is_tester AND v_anytime_count >= 2 THEN
       RETURN jsonb_build_object(
         'allowed', false,
-        'reason', 'Anytime test attempt used. Your 2nd attempt opens during daily window (' || to_char(v_window_start, 'HH12:MI PM') || ' - ' || to_char(v_window_end, 'HH12:MI PM') || ' IST).',
+        'reason', 'Both anytime test attempts used. Your regular attempt opens during daily window (' || to_char(v_window_start, 'HH12:MI PM') || ' - ' || to_char(v_window_end, 'HH12:MI PM') || ' IST).',
         'window_start', v_window_start,
         'window_end', v_window_end,
         'current_ist_time', v_now_ist::time
@@ -119,7 +119,7 @@ BEGIN
       );
     END IF;
   ELSE
-    IF v_is_tester AND v_regular_used AND NOT v_anytime_used THEN
+    IF v_is_tester AND v_regular_count >= 1 AND v_anytime_count < 2 THEN
       v_selected_mode := 'anytime';
     ELSE
       v_selected_mode := 'regular';
@@ -147,7 +147,7 @@ BEGIN
 END;
 $$;
 
--- 3. Update submit_quiz_attempt_delayed to allow up to 2 attempts for kshitizsinghgkp@gmail.com
+-- 3. Update submit_quiz_attempt_delayed to allow up to 3 attempts for kshitizsinghgkp@gmail.com
 CREATE OR REPLACE FUNCTION public.submit_quiz_attempt_delayed(
   p_quiz_id uuid,
   p_answers jsonb DEFAULT '{}'::jsonb
@@ -163,8 +163,8 @@ DECLARE
   v_is_tester boolean := false;
   v_max_attempts integer := 1;
   v_total_attempts integer := 0;
-  v_anytime_used boolean := false;
-  v_regular_used boolean := false;
+  v_anytime_count integer := 0;
+  v_regular_count integer := 0;
   v_attempt_mode text := 'regular';
   v_score integer := 0;
   v_attempt_id uuid;
@@ -184,13 +184,13 @@ BEGIN
   ) INTO v_email;
 
   v_is_tester := lower(COALESCE(v_email, '')) = 'kshitizsinghgkp@gmail.com';
-  v_max_attempts := CASE WHEN v_is_tester THEN 2 ELSE 1 END;
+  v_max_attempts := CASE WHEN v_is_tester THEN 3 ELSE 1 END;
 
   SELECT
     COUNT(*)::integer,
-    COALESCE(BOOL_OR(attempt_mode = 'anytime'), false),
-    COALESCE(BOOL_OR(attempt_mode <> 'anytime'), false)
-  INTO v_total_attempts, v_anytime_used, v_regular_used
+    COUNT(*) FILTER (WHERE attempt_mode = 'anytime')::integer,
+    COUNT(*) FILTER (WHERE attempt_mode <> 'anytime')::integer
+  INTO v_total_attempts, v_anytime_count, v_regular_count
   FROM public.attempts
   WHERE student_id = v_user_id AND quiz_id = p_quiz_id;
 
@@ -216,9 +216,9 @@ BEGIN
 
   IF v_is_tester THEN
     IF v_in_window THEN
-      v_attempt_mode := CASE WHEN NOT v_regular_used THEN 'regular' ELSE 'anytime' END;
+      v_attempt_mode := CASE WHEN v_regular_count < 1 THEN 'regular' ELSE 'anytime' END;
     ELSE
-      v_attempt_mode := CASE WHEN NOT v_anytime_used THEN 'anytime' ELSE 'regular' END;
+      v_attempt_mode := CASE WHEN v_anytime_count < 2 THEN 'anytime' ELSE 'regular' END;
     END IF;
   ELSE
     v_attempt_mode := 'regular';

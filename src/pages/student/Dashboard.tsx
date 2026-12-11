@@ -78,8 +78,8 @@ interface Quiz {
   isToday?: boolean
   attempted?: boolean
   attemptCount?: number
-  hasAnytimeAttempt?: boolean
-  hasRegularAttempt?: boolean
+  anytimeCount?: number
+  regularCount?: number
   canPlayAnytime?: boolean
   canPlayRegular?: boolean
   attemptId?: string | null
@@ -194,14 +194,14 @@ export default function StudentDashboard() {
           const quizAttempts = attemptsByQuiz.get(q.id) || []
           const latestAttempt = quizAttempts[0] ?? null
           const attemptCount = quizAttempts.length
-          const hasAnytimeAttempt = quizAttempts.some(a => a.attempt_mode === 'anytime')
-          const hasRegularAttempt = quizAttempts.some(a => a.attempt_mode !== 'anytime')
+          const anytimeCount = quizAttempts.filter(a => a.attempt_mode === 'anytime').length
+          const regularCount = quizAttempts.filter(a => a.attempt_mode !== 'anytime').length
           const quizDateIST = q.scheduled_date || getISTDateStr(new Date(q.created_at))
           const isToday = quizDateIST === todayIST
           const localStarted =
             !isTester && localStorage.getItem(`quiz_started_${q.id}_${studentId}`) === 'true'
           const isFullyAttempted = isTester
-            ? attemptCount >= 2
+            ? attemptCount >= 3
             : attemptCount > 0 || localStarted
 
           return {
@@ -209,11 +209,11 @@ export default function StudentDashboard() {
             isToday,
             attempted: isFullyAttempted,
             attemptCount,
-            hasAnytimeAttempt,
-            hasRegularAttempt,
-            canPlayAnytime: isTester && isToday && attemptCount < 2 && !hasAnytimeAttempt,
+            anytimeCount,
+            regularCount,
+            canPlayAnytime: isTester && isToday && attemptCount < 3 && anytimeCount < 2,
             canPlayRegular: isTester
-              ? isToday && attemptCount < 2 && !hasRegularAttempt
+              ? isToday && attemptCount < 3 && regularCount < 1
               : isToday && !isFullyAttempted,
             attemptId: latestAttempt?.id ?? null,
             resultRevealed: Boolean(latestAttempt?.result_revealed),
@@ -701,18 +701,18 @@ export default function StudentDashboard() {
       setQuizzes(prev =>
         prev.map(q => {
           if (q.id !== activeQuiz.id) return q
-          const nextHasAnytime = Boolean(q.hasAnytimeAttempt) || usedAnytimeNow
-          const nextHasRegular = Boolean(q.hasRegularAttempt) || !usedAnytimeNow
-          const fullyAttempted = isTester ? nextCount >= 2 : true
+          const nextAnytimeCount = (q.anytimeCount || 0) + (usedAnytimeNow ? 1 : 0)
+          const nextRegularCount = (q.regularCount || 0) + (usedAnytimeNow ? 0 : 1)
+          const fullyAttempted = isTester ? nextCount >= 3 : true
           return {
             ...q,
             attempted: fullyAttempted,
             attemptCount: nextCount,
-            hasAnytimeAttempt: nextHasAnytime,
-            hasRegularAttempt: nextHasRegular,
-            canPlayAnytime: isTester && Boolean(q.isToday) && nextCount < 2 && !nextHasAnytime,
+            anytimeCount: nextAnytimeCount,
+            regularCount: nextRegularCount,
+            canPlayAnytime: isTester && Boolean(q.isToday) && nextCount < 3 && nextAnytimeCount < 2,
             canPlayRegular: isTester
-              ? Boolean(q.isToday) && nextCount < 2 && !nextHasRegular
+              ? Boolean(q.isToday) && nextCount < 3 && nextRegularCount < 1
               : false,
             attemptId: submitRes.attempt_id,
             resultRevealed: Boolean(resultRes?.available),
@@ -1143,18 +1143,18 @@ export default function StudentDashboard() {
                         badgeText = q.resultRevealed && q.score !== null ? `Score: ${q.score} pts` : 'Submitted'
                         subtitleText = q.resultRevealed ? 'Already attempted • Tap to view result' : 'Submitted • Results reveal after window ends'
                       } else if (isTester && q.isToday && canPlay) {
-                        const remaining = Math.max(1, 2 - usedCount)
+                        const remaining = Math.max(1, 3 - usedCount)
                         badgeText =
                           q.canPlayAnytime && !scheduleStatus?.is_active
-                            ? `Anytime Test (${remaining}/2 left)`
-                            : `${remaining}/2 attempts left`
+                            ? `Anytime Test (${remaining}/3 left)`
+                            : `${remaining}/3 attempts left`
                         subtitleText =
                           q.canPlayAnytime && !scheduleStatus?.is_active
-                            ? 'Anytime test attempt open • 2nd attempt opens in daily window'
+                            ? 'Anytime test attempt open • Regular attempt opens in daily window'
                             : 'Tap to start quiz (Fullscreen)'
-                      } else if (isTester && usedCount === 1 && !canPlay) {
-                        badgeText = '1/2 Submitted'
-                        subtitleText = 'Anytime attempt used • 2nd attempt opens during daily window'
+                      } else if (isTester && usedCount > 0 && !canPlay) {
+                        badgeText = `${usedCount}/3 Submitted`
+                        subtitleText = 'Anytime test attempts used • Regular attempt opens during daily window'
                       } else if (!q.isToday) {
                         badgeText = 'Not Attempted'
                         subtitleText = 'Expired • Only today\'s quiz can be opened'
@@ -1204,7 +1204,7 @@ export default function StudentDashboard() {
                                 }}
                                 className="mt-2 text-[11px] font-bold text-[#454ADE] hover:underline cursor-pointer"
                               >
-                                View 1st Attempt Result →
+                                View Previous Result →
                               </button>
                             )}
                           </div>

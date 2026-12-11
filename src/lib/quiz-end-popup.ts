@@ -111,6 +111,7 @@ function encodePopupSyncMessage(config: QuizEndPopupConfig): string {
 async function fetchPopupFromBroadcastSync(targetDates: string[]): Promise<{
   found: boolean
   config: QuizEndPopupConfig | null
+  updatedAt?: string
 }> {
   const { data, error } = await supabase
     .from('community_messages')
@@ -127,15 +128,17 @@ async function fetchPopupFromBroadcastSync(targetDates: string[]): Promise<{
     for (const row of data) {
       const parsed = parsePopupSyncMessage(row.message)
       if (!parsed || parsed.target_date !== dateStr) continue
+      const effectiveUpdatedAt = parsed.updated_at || row.created_at
       if (!parsed.is_active || !parsed.message.trim()) {
-        return { found: true, config: null }
+        return { found: true, config: null, updatedAt: effectiveUpdatedAt }
       }
       return {
         found: true,
+        updatedAt: effectiveUpdatedAt,
         config: {
           ...parsed,
           id: row.id,
-          updated_at: parsed.updated_at || row.created_at,
+          updated_at: effectiveUpdatedAt,
         },
       }
     }
@@ -173,7 +176,7 @@ export async function fetchTodayQuizEndPopup(preferredDates?: string[]): Promise
       .from('quiz_end_popups')
       .select('id, target_date, title, message, link_url, is_active, updated_at')
       .in('target_date', targetDates),
-    fetchPopupFromBroadcastSync(targetDates).catch(() => ({ found: false, config: null })),
+    fetchPopupFromBroadcastSync(targetDates).catch(() => ({ found: false, config: null, updatedAt: undefined })),
   ])
 
   if (!error && Array.isArray(data)) {
@@ -200,7 +203,7 @@ export async function fetchTodayQuizEndPopup(preferredDates?: string[]): Promise
         : null
 
     if (syncRes.found) {
-      const syncUpdatedMs = toTimestampMs(syncRes.config?.updated_at)
+      const syncUpdatedMs = toTimestampMs(syncRes.updatedAt || syncRes.config?.updated_at)
       const primaryUpdatedMs = toTimestampMs(primaryRow?.updated_at)
       if (!primaryRow || syncUpdatedMs >= primaryUpdatedMs) {
         return { config: syncRes.config, usingFallback: false }
@@ -332,19 +335,44 @@ export async function clearTodayQuizEndPopup(userId?: string): Promise<{
   const todayIST = getISTDateString()
   writeLocalPopup(null)
 
-  const { error } = await supabase
+  const { error: deleteErr } = await supabase
     .from('quiz_end_popups')
     .delete()
     .eq('target_date', todayIST)
 
-  let syncedToDb = !error
+  let primaryCleared = !deleteErr
+
+  // If DELETE was blocked on quiz_end_popups, try deactivating the row via upsert
+  if (deleteErr && !isMissingTableError(deleteErr)) {
+    const { error: deactivateErr } = await supabase
+      .from('quiz_end_popups')
+      .upsert(
+        {
+          target_date: todayIST,
+          title: 'Reminder',
+          message: '',
+          link_url: '',
+          link_label: '',
+          is_active: false,
+          updated_by: null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'target_date' }
+      )
+    if (!deactivateErr) {
+      primaryCleared = true
+    }
+  }
+
+  let syncedToDb = primaryCleared
   const deletedBroadcastSync = await clearBroadcastSyncMessages(todayIST).catch(() => false)
 
-  if (deletedBroadcastSync && isMissingTableError(error)) {
+  if (deletedBroadcastSync && isMissingTableError(deleteErr)) {
     syncedToDb = true
   }
 
-  if (!deletedBroadcastSync) {
+  // Always insert an inactive marker if primary table clear failed OR broadcast sync delete failed
+  if (!primaryCleared || !deletedBroadcastSync) {
     let senderId = userId
     if (!senderId) {
       const { data: userData } = await supabase.auth.getUser()
