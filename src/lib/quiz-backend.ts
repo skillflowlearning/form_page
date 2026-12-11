@@ -8,10 +8,26 @@ export interface QuizScheduleStatus {
   today_window_end: string
 }
 
+export const TESTER_TWO_ATTEMPT_EMAIL = 'kshitizsinghgkp@gmail.com'
+
+export function isTwoAttemptTesterEmail(email?: string | null): boolean {
+  return (email || '').trim().toLowerCase() === TESTER_TWO_ATTEMPT_EMAIL
+}
+
+export interface StudentAttemptRow {
+  id: string
+  quiz_id: string
+  score: number | null
+  result_revealed: boolean
+  attempt_mode?: string
+  created_at?: string
+}
+
 export interface StartQuizAttemptResult {
   allowed: boolean
   reason?: string
   quiz_id?: string
+  attempt_mode?: 'regular' | 'anytime'
   server_now?: string
   effective_end_time?: string
   today_window_end?: string
@@ -54,6 +70,37 @@ export interface WeeklyRankedStudent {
   name: string
   weekly_score: number
   rank: number
+}
+
+/**
+ * Fetch student's attempts (with attempt_mode fallback if migration 014 is pending).
+ */
+export async function fetchStudentAttempts(studentId: string): Promise<StudentAttemptRow[]> {
+  if (!studentId) return []
+
+  const res = await supabase
+    .from('attempts')
+    .select('id, quiz_id, score, result_revealed, attempt_mode, created_at')
+    .eq('student_id', studentId)
+    .order('created_at', { ascending: false })
+
+  if (!res.error) {
+    return (res.data || []) as StudentAttemptRow[]
+  }
+
+  const msg = String(res.error.message || '').toLowerCase()
+  const code = String(res.error.code || '')
+  if (code === '42703' || code === 'PGRST204' || msg.includes('attempt_mode')) {
+    const fallback = await supabase
+      .from('attempts')
+      .select('id, quiz_id, score, result_revealed, created_at')
+      .eq('student_id', studentId)
+      .order('created_at', { ascending: false })
+    if (fallback.error) throw fallback.error
+    return (fallback.data || []) as StudentAttemptRow[]
+  }
+
+  throw res.error
 }
 
 /**

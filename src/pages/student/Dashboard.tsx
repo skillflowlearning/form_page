@@ -4,13 +4,16 @@ import { useNavigate } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import {
   fetchActiveStudentQuizzes,
+  fetchStudentAttempts,
   isQuizCurrentlyActive,
+  isTwoAttemptTesterEmail,
   startQuizAttempt,
   submitQuizAttemptDelayed,
   getAttemptResult,
   getWeeklyLeaderboard,
   getMyWeeklyRank,
   type QuizScheduleStatus,
+  type StudentAttemptRow,
   type StudentQuizRow,
   type WeeklyRankedStudent,
 } from '@/lib/quiz-backend'
@@ -74,6 +77,11 @@ interface Quiz {
   scheduled_date?: string
   isToday?: boolean
   attempted?: boolean
+  attemptCount?: number
+  hasAnytimeAttempt?: boolean
+  hasRegularAttempt?: boolean
+  canPlayAnytime?: boolean
+  canPlayRegular?: boolean
   attemptId?: string | null
   resultRevealed?: boolean
   score?: number | null
@@ -161,29 +169,60 @@ export default function StudentDashboard() {
 
   const currentTab = navItems[activeTabIdx]?.tabId || 'home'
 
-  const mapQuizList = useCallback((qzList: StudentQuizRow[] | null, attempts: any[] | null, studentId: string): Quiz[] => {
-    const todayIST = getISTDateStr()
-    const attemptMap = new Map(attempts?.map(a => [a.quiz_id, a]) || [])
-    return (qzList || [])
-      .filter(q => {
-        const quizDateIST = q.scheduled_date || getISTDateStr(new Date(q.created_at))
-        return quizDateIST <= todayIST
-      })
-      .map(q => {
-        const attempt = attemptMap.get(q.id)
-        const quizDateIST = q.scheduled_date || getISTDateStr(new Date(q.created_at))
-        const isToday = quizDateIST === todayIST
-        const localStarted = localStorage.getItem(`quiz_started_${q.id}_${studentId}`) === 'true'
-        return {
-          ...q,
-          isToday,
-          attempted: Boolean(attempt) || localStarted,
-          attemptId: attempt?.id ?? null,
-          resultRevealed: Boolean(attempt?.result_revealed),
-          score: attempt?.score ?? null,
-        }
-      })
-  }, [])
+  const mapQuizList = useCallback(
+    (
+      qzList: StudentQuizRow[] | null,
+      attempts: StudentAttemptRow[] | null,
+      studentId: string,
+      userEmail?: string | null
+    ): Quiz[] => {
+      const todayIST = getISTDateStr()
+      const isTester = isTwoAttemptTesterEmail(userEmail)
+      const attemptsByQuiz = new Map<string, StudentAttemptRow[]>()
+      for (const a of attempts || []) {
+        const list = attemptsByQuiz.get(a.quiz_id) || []
+        list.push(a)
+        attemptsByQuiz.set(a.quiz_id, list)
+      }
+
+      return (qzList || [])
+        .filter(q => {
+          const quizDateIST = q.scheduled_date || getISTDateStr(new Date(q.created_at))
+          return quizDateIST <= todayIST
+        })
+        .map(q => {
+          const quizAttempts = attemptsByQuiz.get(q.id) || []
+          const latestAttempt = quizAttempts[0] ?? null
+          const attemptCount = quizAttempts.length
+          const hasAnytimeAttempt = quizAttempts.some(a => a.attempt_mode === 'anytime')
+          const hasRegularAttempt = quizAttempts.some(a => a.attempt_mode !== 'anytime')
+          const quizDateIST = q.scheduled_date || getISTDateStr(new Date(q.created_at))
+          const isToday = quizDateIST === todayIST
+          const localStarted =
+            !isTester && localStorage.getItem(`quiz_started_${q.id}_${studentId}`) === 'true'
+          const isFullyAttempted = isTester
+            ? attemptCount >= 2
+            : attemptCount > 0 || localStarted
+
+          return {
+            ...q,
+            isToday,
+            attempted: isFullyAttempted,
+            attemptCount,
+            hasAnytimeAttempt,
+            hasRegularAttempt,
+            canPlayAnytime: isTester && isToday && attemptCount < 2 && !hasAnytimeAttempt,
+            canPlayRegular: isTester
+              ? isToday && attemptCount < 2 && !hasRegularAttempt
+              : isToday && !isFullyAttempted,
+            attemptId: latestAttempt?.id ?? null,
+            resultRevealed: Boolean(latestAttempt?.result_revealed),
+            score: latestAttempt?.score ?? null,
+          }
+        })
+    },
+    []
+  )
 
   useEffect(() => {
     const init = async () => {
@@ -231,15 +270,12 @@ export default function StudentDashboard() {
       }
 
       // Fetch weekly leaderboard + schedule status + quizzes + messages + today's popup
-      const [weeklyTop3, myWeekly, schedRes, qzRes, attemptsRes, msgsRes, popupRes] = await Promise.all([
+      const [weeklyTop3, myWeekly, schedRes, qzRes, attemptsList, msgsRes, popupRes] = await Promise.all([
         getWeeklyLeaderboard().catch(() => []),
         getMyWeeklyRank(user.id).catch(() => null),
         isQuizCurrentlyActive().catch(() => null),
         fetchActiveStudentQuizzes().catch(() => ({ quizzes: [] as StudentQuizRow[], missingScheduleColumn: false })),
-        supabase
-          .from('attempts')
-          .select('id, quiz_id, score, result_revealed')
-          .eq('student_id', user.id),
+        fetchStudentAttempts(user.id).catch(() => [] as StudentAttemptRow[]),
         supabase
           .from('community_messages')
           .select('id, message, created_at')
@@ -260,7 +296,7 @@ export default function StudentDashboard() {
       })
 
       if (schedRes) setScheduleStatus(schedRes)
-      setQuizzes(mapQuizList(qzRes.quizzes, attemptsRes.data, user.id))
+      setQuizzes(mapQuizList(qzRes.quizzes, attemptsList, user.id, currentProf.email || user.email))
       const initialMsgs = (msgsRes.data || []).filter((m: any) => !isPopupSyncMessage(m.message))
       setCommunityMessages(initialMsgs)
 
@@ -294,21 +330,21 @@ export default function StudentDashboard() {
     })
   }, [])
 
-  const refreshQuizzes = useCallback(async (studentId: string) => {
-    const [schedRes, qzRes, { data: attempts }, popupRes] = await Promise.all([
-      isQuizCurrentlyActive().catch(() => null),
-      fetchActiveStudentQuizzes().catch(() => ({ quizzes: [] as StudentQuizRow[], missingScheduleColumn: false })),
-      supabase
-        .from('attempts')
-        .select('id, quiz_id, score, result_revealed')
-        .eq('student_id', studentId),
-      fetchTodayQuizEndPopup().catch(() => null),
-    ])
+  const refreshQuizzes = useCallback(
+    async (studentId: string) => {
+      const [schedRes, qzRes, attemptsList, popupRes] = await Promise.all([
+        isQuizCurrentlyActive().catch(() => null),
+        fetchActiveStudentQuizzes().catch(() => ({ quizzes: [] as StudentQuizRow[], missingScheduleColumn: false })),
+        fetchStudentAttempts(studentId).catch(() => [] as StudentAttemptRow[]),
+        fetchTodayQuizEndPopup().catch(() => null),
+      ])
 
-    if (schedRes) setScheduleStatus(schedRes)
-    if (popupRes) todayPopupRef.current = popupRes.config
-    setQuizzes(mapQuizList(qzRes.quizzes, attempts, studentId))
-  }, [mapQuizList])
+      if (schedRes) setScheduleStatus(schedRes)
+      if (popupRes) todayPopupRef.current = popupRes.config
+      setQuizzes(mapQuizList(qzRes.quizzes, attemptsList, studentId, profile?.email))
+    },
+    [mapQuizList, profile?.email]
+  )
 
   const refreshCommunity = useCallback(async (studentId: string, activeTab: TabId) => {
     const { data: msgs } = await supabase
@@ -479,7 +515,7 @@ export default function StudentDashboard() {
   }, [profile?.id, currentTab, refreshQuizzes, refreshLeaderboard, refreshCommunity])
 
   const triggerQuizEndPopupOnce = useCallback(
-    async (quizId: string, studentId: string, preferredDate?: string) => {
+    async (quizId: string, studentId: string, preferredDate?: string, attemptNumber = 1) => {
       let config: QuizEndPopupConfig | null = todayPopupRef.current
       try {
         const fresh = await fetchTodayQuizEndPopup(preferredDate ? [preferredDate] : undefined)
@@ -498,7 +534,8 @@ export default function StudentDashboard() {
       for (let i = 0; i < rawSig.length; i++) {
         hash = (hash * 31 + rawSig.charCodeAt(i)) | 0
       }
-      const popupSeenKey = `quiz_end_popup_shown_${quizId}_${studentId}_${Math.abs(hash)}`
+      const attemptSuffix = attemptNumber > 1 ? `_a${attemptNumber}` : ''
+      const popupSeenKey = `quiz_end_popup_shown_${quizId}_${studentId}${attemptSuffix}_${Math.abs(hash)}`
       if (localStorage.getItem(popupSeenKey) === 'true') return
 
       localStorage.setItem(popupSeenKey, 'true')
@@ -554,16 +591,29 @@ export default function StudentDashboard() {
     }
   }
 
+  const canPlayQuizNow = useCallback(
+    (q: Quiz) => {
+      if (!q.isToday || q.attempted) return false
+      if (q.canPlayAnytime) return true
+      return Boolean(q.canPlayRegular && scheduleStatus?.is_active)
+    },
+    [scheduleStatus?.is_active]
+  )
+
   const handleStartQuiz = async (quiz: Quiz) => {
     if (!profile?.id) return
 
-    if (quiz.attempted) {
+    const playableNow = canPlayQuizNow(quiz)
+
+    if (!playableNow) {
       if (quiz.attemptId) {
         await handleOpenRevealedResult(quiz)
-      } else {
-        showNotice('You have already attempted this quiz.')
+        return
       }
-      return
+      if (quiz.attempted) {
+        showNotice('You have already attempted this quiz.')
+        return
+      }
     }
 
     if (!quiz.isToday) {
@@ -597,8 +647,10 @@ export default function StudentDashboard() {
         return
       }
 
-      // Lock attempt immediately on this device so refresh/back cannot restart
-      localStorage.setItem(`quiz_started_${quiz.id}_${profile.id}`, 'true')
+      // Lock attempt immediately on this device for regular 1-attempt users
+      if (!isTwoAttemptTesterEmail(profile.email)) {
+        localStorage.setItem(`quiz_started_${quiz.id}_${profile.id}`, 'true')
+      }
       submittingRef.current = false
       quizStartedAtRef.current = Date.now()
       setActiveQuiz(quiz)
@@ -640,19 +692,33 @@ export default function StudentDashboard() {
         resultRes = null
       }
 
+      const isTester = isTwoAttemptTesterEmail(profile.email)
+      const nextCount = (activeQuiz.attemptCount || 0) + 1
+      const usedAnytimeNow =
+        (submitRes as any).attempt_mode === 'anytime' || (!scheduleStatus?.is_active && isTester)
+
       setSubmittingQuiz(false)
       setQuizzes(prev =>
-        prev.map(q =>
-          q.id === activeQuiz.id
-            ? {
-                ...q,
-                attempted: true,
-                attemptId: submitRes.attempt_id,
-                resultRevealed: Boolean(resultRes?.available),
-                score: resultRes?.available ? (resultRes.score ?? 0) : null,
-              }
-            : q
-        )
+        prev.map(q => {
+          if (q.id !== activeQuiz.id) return q
+          const nextHasAnytime = Boolean(q.hasAnytimeAttempt) || usedAnytimeNow
+          const nextHasRegular = Boolean(q.hasRegularAttempt) || !usedAnytimeNow
+          const fullyAttempted = isTester ? nextCount >= 2 : true
+          return {
+            ...q,
+            attempted: fullyAttempted,
+            attemptCount: nextCount,
+            hasAnytimeAttempt: nextHasAnytime,
+            hasRegularAttempt: nextHasRegular,
+            canPlayAnytime: isTester && Boolean(q.isToday) && nextCount < 2 && !nextHasAnytime,
+            canPlayRegular: isTester
+              ? Boolean(q.isToday) && nextCount < 2 && !nextHasRegular
+              : false,
+            attemptId: submitRes.attempt_id,
+            resultRevealed: Boolean(resultRes?.available),
+            score: resultRes?.available ? (resultRes.score ?? 0) : null,
+          }
+        })
       )
 
       if (resultRes?.available) {
@@ -694,13 +760,13 @@ export default function StudentDashboard() {
         })
       }
       setQuizScreen('result')
-      await triggerQuizEndPopupOnce(submittedQuizId, studentId, submittedQuizScheduledDate)
+      await triggerQuizEndPopupOnce(submittedQuizId, studentId, submittedQuizScheduledDate, nextCount)
     } catch (err: any) {
       setSubmittingQuiz(false)
       submittingRef.current = false
       showNotice(err?.message || 'Submission failed.')
     }
-  }, [activeQuiz, profile?.id, questions.length, selectedAnswers, refreshLeaderboard, showNotice, triggerQuizEndPopupOnce])
+  }, [activeQuiz, profile?.id, profile?.email, scheduleStatus?.is_active, questions.length, selectedAnswers, refreshLeaderboard, showNotice, triggerQuizEndPopupOnce])
 
   // Anti-cheat listeners while quiz is active: Tab switch, Fullscreen exit, Browser Back
   useEffect(() => {
@@ -1017,9 +1083,9 @@ export default function StudentDashboard() {
                 totalScore={profile?.total_score ?? 0}
                 myRank={leaderboard?.myRank ?? null}
                 weeklyWinners={leaderboard?.weeklyWinners || []}
-                playedCount={quizzes.filter(q => q.attempted).length}
+                playedCount={quizzes.filter(q => q.attempted || (q.attemptCount || 0) > 0).length}
                 totalQuizzes={quizzes.length}
-                availableCount={quizzes.filter(q => !q.attempted && q.isToday && scheduleStatus?.is_active).length}
+                availableCount={quizzes.filter(q => canPlayQuizNow(q)).length}
                 currentUserId={profile?.id}
                 onOpenQuizzes={() => setActiveTabIdx(1)}
               />
@@ -1067,13 +1133,28 @@ export default function StudentDashboard() {
                     {quizzes.map((q, idx) => {
                       const pastelBgs = ['bg-[#439775]/20', 'bg-[#454ADE]/20', 'bg-[#FFF07C]/25', 'bg-[#FF0F67]/20']
                       const hoverTilts = ['hover:rotate-1', 'hover:-rotate-1', 'hover:rotate-2', 'hover:-rotate-2']
-                      const canPlay = !q.attempted && Boolean(q.isToday) && Boolean(scheduleStatus?.is_active)
+                      const isTester = isTwoAttemptTesterEmail(profile?.email)
+                      const canPlay = canPlayQuizNow(q)
+                      const usedCount = q.attemptCount || 0
 
                       let badgeText = `${q.duration_minutes || 8} min`
                       let subtitleText = 'Tap to start quiz (Fullscreen)'
                       if (q.attempted) {
                         badgeText = q.resultRevealed && q.score !== null ? `Score: ${q.score} pts` : 'Submitted'
                         subtitleText = q.resultRevealed ? 'Already attempted • Tap to view result' : 'Submitted • Results reveal after window ends'
+                      } else if (isTester && q.isToday && canPlay) {
+                        const remaining = Math.max(1, 2 - usedCount)
+                        badgeText =
+                          q.canPlayAnytime && !scheduleStatus?.is_active
+                            ? `Anytime Test (${remaining}/2 left)`
+                            : `${remaining}/2 attempts left`
+                        subtitleText =
+                          q.canPlayAnytime && !scheduleStatus?.is_active
+                            ? 'Anytime test attempt open • 2nd attempt opens in daily window'
+                            : 'Tap to start quiz (Fullscreen)'
+                      } else if (isTester && usedCount === 1 && !canPlay) {
+                        badgeText = '1/2 Submitted'
+                        subtitleText = 'Anytime attempt used • 2nd attempt opens during daily window'
                       } else if (!q.isToday) {
                         badgeText = 'Not Attempted'
                         subtitleText = 'Expired • Only today\'s quiz can be opened'
@@ -1089,7 +1170,7 @@ export default function StudentDashboard() {
                           className={`rounded-xl p-5 flex flex-col justify-between gap-4 transition-all duration-200 ease-in-out ${
                             canPlay
                               ? `${pastelBgs[idx % pastelBgs.length]} ${hoverTilts[idx % hoverTilts.length]} hover:scale-[1.03] hover:shadow-[-6px_6px_32px_8px_rgba(192,192,192,0.25)] cursor-pointer`
-                              : q.attempted && q.attemptId
+                              : (q.attempted || usedCount > 0) && q.attemptId
                               ? 'bg-[#f0f0f0] hover:bg-[#e8e8e8] cursor-pointer'
                               : 'bg-[#f0f0f0] opacity-75 cursor-not-allowed'
                           }`}
@@ -1105,7 +1186,7 @@ export default function StudentDashboard() {
                               )}
                               {badgeText}
                             </span>
-                            {canPlay || (q.attempted && q.attemptId) ? (
+                            {canPlay || ((q.attempted || usedCount > 0) && q.attemptId) ? (
                               <ChevronRight className="w-5 h-5 text-[#0A0A0A]" />
                             ) : (
                               <Lock className="w-4 h-4 text-[#222222]/50" />
@@ -1114,6 +1195,18 @@ export default function StudentDashboard() {
                           <div>
                             <h4 className="text-lg font-bold text-[#0A0A0A]">{q.title}</h4>
                             <p className="text-xs mt-1 text-[#222222]/70 font-medium">{subtitleText}</p>
+                            {isTester && canPlay && usedCount > 0 && q.attemptId && (
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation()
+                                  handleOpenRevealedResult(q)
+                                }}
+                                className="mt-2 text-[11px] font-bold text-[#454ADE] hover:underline cursor-pointer"
+                              >
+                                View 1st Attempt Result →
+                              </button>
+                            )}
                           </div>
                         </div>
                       )
