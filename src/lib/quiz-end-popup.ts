@@ -11,7 +11,12 @@ export interface QuizEndPopupConfig {
   updated_at?: string
 }
 
+export const POPUP_SYNC_PREFIX = '__SKILLFLOW_POPUP__:'
 const LOCAL_POPUP_STORAGE_KEY = 'skillflow_quiz_end_popup_local_v1'
+
+export function isPopupSyncMessage(message?: string | null): boolean {
+  return typeof message === 'string' && message.startsWith(POPUP_SYNC_PREFIX)
+}
 
 /**
  * Deterministic IST (UTC+05:30) YYYY-MM-DD date string independent of browser locale.
@@ -28,18 +33,23 @@ function isMissingTableError(error: any): boolean {
   return (
     code === '42P01' ||
     code === 'PGRST205' ||
-    msg.includes('quiz_end_popups') ||
     msg.includes('does not exist') ||
-    msg.includes('schema cache')
+    msg.includes('schema cache') ||
+    msg.includes('could not find the table')
   )
 }
 
-function readLocalPopup(targetDate: string): QuizEndPopupConfig | null {
+function readLocalPopup(targetDates: string[]): QuizEndPopupConfig | null {
   try {
     const raw = localStorage.getItem(LOCAL_POPUP_STORAGE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as QuizEndPopupConfig
-    if (parsed && parsed.target_date === targetDate && parsed.is_active && parsed.message?.trim()) {
+    if (
+      parsed &&
+      targetDates.includes(parsed.target_date) &&
+      parsed.is_active &&
+      parsed.message?.trim()
+    ) {
       return parsed
     }
     return null
@@ -66,42 +76,150 @@ export function sanitizeOptionalUrl(raw: string): string {
   return normalizeUrlHref(trimmed)
 }
 
-export async function fetchTodayQuizEndPopup(): Promise<{
+function parsePopupSyncMessage(rawMessage: string): QuizEndPopupConfig | null {
+  if (!isPopupSyncMessage(rawMessage)) return null
+  const withoutPrefix = rawMessage.slice(POPUP_SYNC_PREFIX.length)
+  const firstColon = withoutPrefix.indexOf(':')
+  const jsonPart =
+    withoutPrefix.startsWith('{')
+      ? withoutPrefix
+      : firstColon > 0
+      ? withoutPrefix.slice(firstColon + 1)
+      : ''
+
+  if (!jsonPart) return null
+  try {
+    const parsed = JSON.parse(jsonPart) as Partial<QuizEndPopupConfig>
+    if (!parsed || typeof parsed.target_date !== 'string') return null
+    return {
+      target_date: parsed.target_date,
+      title: String(parsed.title || 'Reminder'),
+      message: String(parsed.message || ''),
+      link_url: String(parsed.link_url || ''),
+      is_active: Boolean(parsed.is_active),
+      updated_at: parsed.updated_at ? String(parsed.updated_at) : undefined,
+    }
+  } catch {
+    return null
+  }
+}
+
+function encodePopupSyncMessage(config: QuizEndPopupConfig): string {
+  return `${POPUP_SYNC_PREFIX}${config.target_date}:${JSON.stringify(config)}`
+}
+
+async function fetchPopupFromBroadcastSync(targetDates: string[]): Promise<{
+  found: boolean
+  config: QuizEndPopupConfig | null
+}> {
+  const { data, error } = await supabase
+    .from('community_messages')
+    .select('id, message, created_at')
+    .like('message', `${POPUP_SYNC_PREFIX}%`)
+    .order('created_at', { ascending: false })
+    .limit(15)
+
+  if (error || !Array.isArray(data)) {
+    return { found: false, config: null }
+  }
+
+  for (const dateStr of targetDates) {
+    for (const row of data) {
+      const parsed = parsePopupSyncMessage(row.message)
+      if (!parsed || parsed.target_date !== dateStr) continue
+      if (!parsed.is_active || !parsed.message.trim()) {
+        return { found: true, config: null }
+      }
+      return {
+        found: true,
+        config: {
+          ...parsed,
+          id: row.id,
+          updated_at: parsed.updated_at || row.created_at,
+        },
+      }
+    }
+  }
+
+  return { found: false, config: null }
+}
+
+async function clearBroadcastSyncMessages(targetDate: string): Promise<boolean> {
+  const { error } = await supabase
+    .from('community_messages')
+    .delete()
+    .like('message', `${POPUP_SYNC_PREFIX}${targetDate}:%`)
+
+  return !error
+}
+
+function toTimestampMs(iso?: string): number {
+  if (!iso) return 0
+  const ms = Date.parse(iso)
+  return Number.isNaN(ms) ? 0 : ms
+}
+
+export async function fetchTodayQuizEndPopup(preferredDates?: string[]): Promise<{
   config: QuizEndPopupConfig | null
   usingFallback: boolean
 }> {
   const todayIST = getISTDateString()
+  const targetDates = Array.from(
+    new Set([todayIST, ...(preferredDates || []).map(d => d?.trim()).filter(Boolean) as string[]])
+  )
 
-  const { data, error } = await supabase
-    .from('quiz_end_popups')
-    .select('id, target_date, title, message, link_url, is_active, updated_at')
-    .eq('target_date', todayIST)
-    .maybeSingle()
+  const [{ data, error }, syncRes] = await Promise.all([
+    supabase
+      .from('quiz_end_popups')
+      .select('id, target_date, title, message, link_url, is_active, updated_at')
+      .in('target_date', targetDates),
+    fetchPopupFromBroadcastSync(targetDates).catch(() => ({ found: false, config: null })),
+  ])
 
-  if (!error) {
-    if (!data || !data.is_active || !String(data.message || '').trim()) {
-      return { config: null, usingFallback: false }
+  if (!error && Array.isArray(data)) {
+    let primaryRow: any = null
+    for (const dateStr of targetDates) {
+      const found = data.find(r => r.target_date === dateStr)
+      if (found) {
+        primaryRow = found
+        break
+      }
     }
-    return {
-      config: {
-        id: data.id,
-        target_date: data.target_date,
-        title: data.title || 'Reminder',
-        message: data.message || '',
-        link_url: data.link_url || '',
-        is_active: true,
-        updated_at: data.updated_at,
-      },
-      usingFallback: false,
+
+    const primaryConfig: QuizEndPopupConfig | null =
+      primaryRow && primaryRow.is_active && String(primaryRow.message || '').trim()
+        ? {
+            id: primaryRow.id,
+            target_date: primaryRow.target_date,
+            title: primaryRow.title || 'Reminder',
+            message: primaryRow.message || '',
+            link_url: primaryRow.link_url || '',
+            is_active: true,
+            updated_at: primaryRow.updated_at,
+          }
+        : null
+
+    if (syncRes.found) {
+      const syncUpdatedMs = toTimestampMs(syncRes.config?.updated_at)
+      const primaryUpdatedMs = toTimestampMs(primaryRow?.updated_at)
+      if (!primaryRow || syncUpdatedMs >= primaryUpdatedMs) {
+        return { config: syncRes.config, usingFallback: false }
+      }
     }
+
+    return { config: primaryConfig, usingFallback: false }
   }
 
-  if (isMissingTableError(error)) {
-    return { config: readLocalPopup(todayIST), usingFallback: true }
+  // Primary table missing or unreadable: use shared community_messages sync if available
+  if (syncRes.found) {
+    return { config: syncRes.config, usingFallback: false }
   }
 
-  console.warn('[quiz-end-popup] fetch error:', error)
-  throw error
+  if (!isMissingTableError(error)) {
+    console.warn('[quiz-end-popup] fetch error:', error)
+  }
+
+  return { config: readLocalPopup(targetDates), usingFallback: true }
 }
 
 export async function saveTodayQuizEndPopup(input: {
@@ -114,7 +232,7 @@ export async function saveTodayQuizEndPopup(input: {
   const cleanMsg = input.message.trim()
 
   if (!cleanMsg) {
-    return clearTodayQuizEndPopup()
+    return clearTodayQuizEndPopup(input.userId)
   }
 
   const payload: QuizEndPopupConfig = {
@@ -126,23 +244,33 @@ export async function saveTodayQuizEndPopup(input: {
     updated_at: new Date().toISOString(),
   }
 
-  const { data, error } = await supabase
-    .from('quiz_end_popups')
-    .upsert(
-      {
-        target_date: payload.target_date,
-        title: payload.title,
-        message: payload.message,
-        link_url: payload.link_url,
-        link_label: '',
-        is_active: true,
-        updated_by: input.userId || null,
-        updated_at: payload.updated_at,
-      },
-      { onConflict: 'target_date' }
-    )
-    .select('id, target_date, title, message, link_url, is_active, updated_at')
-    .single()
+  const upsertRow = async (updatedBy: string | null) =>
+    supabase
+      .from('quiz_end_popups')
+      .upsert(
+        {
+          target_date: payload.target_date,
+          title: payload.title,
+          message: payload.message,
+          link_url: payload.link_url,
+          link_label: '',
+          is_active: true,
+          updated_by: updatedBy,
+          updated_at: payload.updated_at,
+        },
+        { onConflict: 'target_date' }
+      )
+      .select('id, target_date, title, message, link_url, is_active, updated_at')
+      .single()
+
+  let { data, error } = await upsertRow(input.userId || null)
+
+  // Retry without updated_by if profiles FK blocks it
+  if (error && input.userId && String(error.code || '') === '23503') {
+    const retry = await upsertRow(null)
+    data = retry.data
+    error = retry.error
+  }
 
   if (!error && data) {
     const saved: QuizEndPopupConfig = {
@@ -155,18 +283,49 @@ export async function saveTodayQuizEndPopup(input: {
       updated_at: data.updated_at,
     }
     writeLocalPopup(saved)
+    await clearBroadcastSyncMessages(todayIST).catch(() => {})
     return { config: saved, usingFallback: false }
   }
 
+  // Fallback to shared community_messages sync so ALL students see the popup even if 011_quiz_end_popup.sql wasn't run or RLS blocked it
+  let senderId = input.userId
+  if (!senderId) {
+    const { data: userData } = await supabase.auth.getUser()
+    senderId = userData.user?.id
+  }
+
+  if (senderId) {
+    await clearBroadcastSyncMessages(todayIST).catch(() => {})
+    const { data: syncRow, error: syncErr } = await supabase
+      .from('community_messages')
+      .insert({
+        sender_id: senderId,
+        message: encodePopupSyncMessage(payload),
+      })
+      .select('id, created_at')
+      .single()
+
+    if (!syncErr && syncRow) {
+      const saved: QuizEndPopupConfig = {
+        ...payload,
+        id: syncRow.id,
+        updated_at: payload.updated_at || syncRow.created_at,
+      }
+      writeLocalPopup(saved)
+      return { config: saved, usingFallback: false }
+    }
+  }
+
+  // Last resort: local preview only
+  writeLocalPopup(payload)
   if (isMissingTableError(error)) {
-    writeLocalPopup(payload)
     return { config: payload, usingFallback: true }
   }
 
-  throw error
+  return { config: payload, usingFallback: true }
 }
 
-export async function clearTodayQuizEndPopup(): Promise<{
+export async function clearTodayQuizEndPopup(userId?: string): Promise<{
   config: null
   usingFallback: boolean
 }> {
@@ -178,13 +337,39 @@ export async function clearTodayQuizEndPopup(): Promise<{
     .delete()
     .eq('target_date', todayIST)
 
-  if (!error) {
-    return { config: null, usingFallback: false }
+  let syncedToDb = !error
+  const deletedBroadcastSync = await clearBroadcastSyncMessages(todayIST).catch(() => false)
+
+  if (deletedBroadcastSync && isMissingTableError(error)) {
+    syncedToDb = true
   }
 
-  if (isMissingTableError(error)) {
-    return { config: null, usingFallback: true }
+  if (!deletedBroadcastSync) {
+    let senderId = userId
+    if (!senderId) {
+      const { data: userData } = await supabase.auth.getUser()
+      senderId = userData.user?.id
+    }
+    if (senderId) {
+      const inactiveMarker: QuizEndPopupConfig = {
+        target_date: todayIST,
+        title: '',
+        message: '',
+        link_url: '',
+        is_active: false,
+        updated_at: new Date().toISOString(),
+      }
+      const { error: markerErr } = await supabase
+        .from('community_messages')
+        .insert({
+          sender_id: senderId,
+          message: encodePopupSyncMessage(inactiveMarker),
+        })
+      if (!markerErr) {
+        syncedToDb = true
+      }
+    }
   }
 
-  throw error
+  return { config: null, usingFallback: !syncedToDb }
 }

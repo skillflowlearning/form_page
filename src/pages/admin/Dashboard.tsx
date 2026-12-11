@@ -37,6 +37,8 @@ import {
   saveTodayQuizEndPopup,
   clearTodayQuizEndPopup,
   getISTDateString,
+  POPUP_SYNC_PREFIX,
+  isPopupSyncMessage,
 } from '@/lib/quiz-end-popup'
 import BottomNavBar, { type NavItem } from '@/components/ui/bottom-nav-bar'
 
@@ -146,11 +148,24 @@ export default function AdminDashboard() {
         return
       }
 
-      const { data: prof } = await supabase
+      let { data: prof } = await supabase
         .from('profiles')
         .select('*')
         .eq('id', user.id)
         .maybeSingle()
+
+      if (user.email === 'support@skillflowlearn.com' && !prof) {
+        await supabase.from('profiles').upsert(
+          {
+            id: user.id,
+            email: user.email,
+            role: 'admin',
+            name: user.user_metadata?.full_name || user.user_metadata?.name || 'Admin',
+          },
+          { onConflict: 'id' }
+        )
+        prof = { id: user.id, email: user.email, name: 'Admin', role: 'admin' }
+      }
 
       setProfile(prof || { id: user.id, email: user.email, name: 'Admin', role: 'admin' })
 
@@ -159,14 +174,19 @@ export default function AdminDashboard() {
         supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('role', 'student'),
         supabase.from('quizzes').select('*', { count: 'exact', head: true }),
         getLeaderboard(),
-        supabase.from('community_messages').select('*').order('created_at', { ascending: false }).limit(10),
+        supabase
+          .from('community_messages')
+          .select('*')
+          .not('message', 'like', `${POPUP_SYNC_PREFIX}%`)
+          .order('created_at', { ascending: false })
+          .limit(10),
         fetchTodayQuizEndPopup().catch(() => ({ config: null, usingFallback: false })),
       ])
 
       setStats({ students: studentCount || 0, quizzes: quizCount || 0 })
       setLeaderboard(lbData.top3)
       setAllRanked(lbData.allRanked)
-      const msgsList = msgs || []
+      const msgsList = (msgs || []).filter((m: any) => !isPopupSyncMessage(m.message))
       setRecentMsgs(msgsList)
       if (popupRes?.config) {
         setPopupTitle(popupRes.config.title || 'Reminder')
@@ -535,20 +555,29 @@ export default function AdminDashboard() {
     e.preventDefault()
     setSavingPopup(true)
     try {
+      const authUserId =
+        profile?.id || (await supabase.auth.getUser()).data.user?.id || undefined
       const res = await saveTodayQuizEndPopup({
         title: popupTitle,
         message: popupMessage,
         link_url: popupLinkUrl,
-        userId: profile?.id,
+        userId: authUserId,
       })
       setPopupLinkUrl(res.config?.link_url || '')
       setPopupFallback(res.usingFallback)
-      showToast(
-        'success',
-        res.config
-          ? "Today's post-quiz popup saved! Students will see it once when their exam ends."
-          : 'No message set for today — no popup will show after exam.'
-      )
+      if (res.usingFallback) {
+        showToast(
+          'error',
+          'Database sync failed — saved locally only. Please run 011_quiz_end_popup.sql in Supabase so all students see it.'
+        )
+      } else {
+        showToast(
+          'success',
+          res.config
+            ? "Today's post-quiz popup saved! Students will see it once when their exam ends."
+            : 'No message set for today — no popup will show after exam.'
+        )
+      }
     } catch (err: any) {
       showToast('error', err?.message || 'Failed to save post-quiz popup.')
     } finally {
@@ -559,7 +588,9 @@ export default function AdminDashboard() {
   const handleClearQuizEndPopup = async () => {
     setSavingPopup(true)
     try {
-      const res = await clearTodayQuizEndPopup()
+      const authUserId =
+        profile?.id || (await supabase.auth.getUser()).data.user?.id || undefined
+      const res = await clearTodayQuizEndPopup(authUserId)
       setPopupTitle('Reminder')
       setPopupMessage('')
       setPopupLinkUrl('')

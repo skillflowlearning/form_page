@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { parseMessageSegments } from '@/lib/community'
 
@@ -71,14 +71,23 @@ export function QuizEndPopup({
   linkUrl,
   onClose,
 }: QuizEndPopupProps) {
+  const openedAtRef = useRef<number>(0)
+
   useEffect(() => {
     if (!isOpen) return
+    openedAtRef.current = Date.now()
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && Date.now() - openedAtRef.current > 450) onClose()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [isOpen, onClose])
+
+  const handleBackdropClick = () => {
+    if (Date.now() - openedAtRef.current > 450) {
+      onClose()
+    }
+  }
 
   const trimmedLink = linkUrl?.trim() || ''
   const segments = parseMessageSegments(message)
@@ -93,7 +102,7 @@ export function QuizEndPopup({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          onClick={onClose}
+          onClick={handleBackdropClick}
           className="fixed inset-0 z-[70] flex items-center justify-center p-4 sm:p-6 bg-black/35 backdrop-blur-md overflow-hidden"
           role="dialog"
           aria-modal="true"
@@ -180,7 +189,7 @@ export function QuizEndPopup({
                 id="quiz-end-popup-title"
                 className="text-[21px] font-bold tracking-tight text-[#221036] truncate"
               >
-                {title.trim() || 'Reminder'}
+                {(title ?? '').trim() || 'Reminder'}
               </h3>
             </div>
 
@@ -214,14 +223,14 @@ export function QuizEndPopup({
                   href={trimmedLink}
                   target="_blank"
                   rel="noopener noreferrer"
-                  onClick={onClose}
+                  onClick={handleBackdropClick}
                   className="py-3.5 px-4 bg-[#1b1228]/[0.08] hover:bg-[#1b1228]/[0.14] text-[#1b1228] text-[15px] font-medium italic text-center transition-colors flex items-center justify-center"
                 >
                   Go to Link
                 </a>
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleBackdropClick}
                   className="py-3.5 px-4 bg-white/40 hover:bg-[#1b1228]/[0.05] text-[#1b1228] text-[15px] font-medium italic text-center transition-colors cursor-pointer flex items-center justify-center"
                 >
                   Back to Dashboard
@@ -231,7 +240,7 @@ export function QuizEndPopup({
               <div className="border-t border-[#1b1228]/12">
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleBackdropClick}
                   className="w-full py-3.5 px-4 bg-[#1b1228]/[0.06] hover:bg-[#1b1228]/[0.11] text-[#1b1228] text-[15px] font-medium italic text-center transition-colors cursor-pointer"
                 >
                   Back to Dashboard

@@ -26,6 +26,8 @@ import { CommunityMessageCard } from '@/components/CommunityMessageCard'
 import { QuizEndPopup } from '@/components/QuizEndPopup'
 import {
   fetchTodayQuizEndPopup,
+  POPUP_SYNC_PREFIX,
+  isPopupSyncMessage,
   type QuizEndPopupConfig,
 } from '@/lib/quiz-end-popup'
 import {
@@ -241,6 +243,7 @@ export default function StudentDashboard() {
         supabase
           .from('community_messages')
           .select('id, message, created_at')
+          .not('message', 'like', `${POPUP_SYNC_PREFIX}%`)
           .order('created_at', { ascending: false })
           .limit(20),
         fetchTodayQuizEndPopup().catch(() => null),
@@ -258,7 +261,7 @@ export default function StudentDashboard() {
 
       if (schedRes) setScheduleStatus(schedRes)
       setQuizzes(mapQuizList(qzRes.quizzes, attemptsRes.data, user.id))
-      const initialMsgs = msgsRes.data || []
+      const initialMsgs = (msgsRes.data || []).filter((m: any) => !isPopupSyncMessage(m.message))
       setCommunityMessages(initialMsgs)
 
       if (initialMsgs.length > 0) {
@@ -311,10 +314,11 @@ export default function StudentDashboard() {
     const { data: msgs } = await supabase
       .from('community_messages')
       .select('id, message, created_at')
+      .not('message', 'like', `${POPUP_SYNC_PREFIX}%`)
       .order('created_at', { ascending: false })
       .limit(20)
 
-    const list = msgs || []
+    const list = (msgs || []).filter((m: any) => !isPopupSyncMessage(m.message))
     setCommunityMessages(list)
 
     if (list.length > 0) {
@@ -420,7 +424,16 @@ export default function StudentDashboard() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'community_messages' },
-        () => {
+        async payload => {
+          const nextMsg = (payload as any)?.new?.message
+          const prevMsg = (payload as any)?.old?.message
+          if (isPopupSyncMessage(nextMsg) || isPopupSyncMessage(prevMsg)) {
+            const popupRes = await fetchTodayQuizEndPopup().catch(() => null)
+            if (popupRes) {
+              todayPopupRef.current = popupRes.config
+            }
+            return
+          }
           refreshCommunity(profile.id, currentTab)
         }
       )
@@ -449,6 +462,11 @@ export default function StudentDashboard() {
 
     const pollInterval = setInterval(() => {
       refreshCommunity(profile.id, currentTab)
+      fetchTodayQuizEndPopup()
+        .then(popupRes => {
+          todayPopupRef.current = popupRes.config
+        })
+        .catch(() => {})
     }, 25000)
 
     return () => {
@@ -460,25 +478,35 @@ export default function StudentDashboard() {
     }
   }, [profile?.id, currentTab, refreshQuizzes, refreshLeaderboard, refreshCommunity])
 
-  const triggerQuizEndPopupOnce = useCallback(async (quizId: string, studentId: string) => {
-    const popupSeenKey = `quiz_end_popup_shown_${quizId}_${studentId}`
-    if (localStorage.getItem(popupSeenKey) === 'true') return
+  const triggerQuizEndPopupOnce = useCallback(
+    async (quizId: string, studentId: string, preferredDate?: string) => {
+      let config: QuizEndPopupConfig | null = todayPopupRef.current
+      try {
+        const fresh = await fetchTodayQuizEndPopup(preferredDate ? [preferredDate] : undefined)
+        if (fresh.config || !fresh.usingFallback) {
+          config = fresh.config
+          todayPopupRef.current = fresh.config
+        }
+      } catch {
+        // Fall back to prefetched todayPopupRef.current if fresh fetch fails
+      }
 
-    let config: QuizEndPopupConfig | null = todayPopupRef.current
-    try {
-      const fresh = await fetchTodayQuizEndPopup()
-      config = fresh.config
-      todayPopupRef.current = fresh.config
-    } catch {
-      // Fall back to prefetched todayPopupRef.current if fresh fetch fails
-    }
+      if (!config || !config.is_active || !config.message.trim()) return
 
-    if (config && config.is_active && config.message.trim()) {
+      const rawSig = `${config.target_date}|${config.title}|${config.message.trim()}|${config.link_url || ''}`
+      let hash = 0
+      for (let i = 0; i < rawSig.length; i++) {
+        hash = (hash * 31 + rawSig.charCodeAt(i)) | 0
+      }
+      const popupSeenKey = `quiz_end_popup_shown_${quizId}_${studentId}_${Math.abs(hash)}`
+      if (localStorage.getItem(popupSeenKey) === 'true') return
+
       localStorage.setItem(popupSeenKey, 'true')
       setQuizEndPopup(config)
       setShowQuizEndPopup(true)
-    }
-  }, [])
+    },
+    []
+  )
 
   const handleCloseWelcome = async () => {
     setShowWelcome(false)
@@ -519,7 +547,7 @@ export default function StudentDashboard() {
       })
       setQuizScreen('result')
       if (quiz.isToday && profile?.id) {
-        await triggerQuizEndPopupOnce(quiz.id, profile.id)
+        await triggerQuizEndPopupOnce(quiz.id, profile.id, quiz.scheduled_date)
       }
     } catch (err: any) {
       showNotice(err?.message || 'Unable to load result yet.')
@@ -552,10 +580,17 @@ export default function StudentDashboard() {
         return
       }
 
-      const { data: qs } = await supabase
-        .from('questions')
-        .select('id, question_text, options, correct_option')
-        .eq('quiz_id', quiz.id)
+      const [{ data: qs }, popupRes] = await Promise.all([
+        supabase
+          .from('questions')
+          .select('id, question_text, options, correct_option')
+          .eq('quiz_id', quiz.id),
+        fetchTodayQuizEndPopup(quiz.scheduled_date ? [quiz.scheduled_date] : undefined).catch(() => null),
+      ])
+
+      if (popupRes) {
+        todayPopupRef.current = popupRes.config
+      }
 
       if (!qs || qs.length === 0) {
         showNotice('No questions found for this quiz.')
@@ -586,6 +621,7 @@ export default function StudentDashboard() {
   const handleSubmitAttempt = useCallback(async (isAutoSubmit = false, autoReason?: string) => {
     if (!activeQuiz || !profile?.id || submittingRef.current) return
     const submittedQuizId = activeQuiz.id
+    const submittedQuizScheduledDate = activeQuiz.scheduled_date
     const studentId = profile.id
     submittingRef.current = true
     setSubmittingQuiz(true)
@@ -597,7 +633,12 @@ export default function StudentDashboard() {
 
     try {
       const submitRes = await submitQuizAttemptDelayed(activeQuiz.id, selectedAnswers)
-      const resultRes = await getAttemptResult(submitRes.attempt_id)
+      let resultRes: Awaited<ReturnType<typeof getAttemptResult>> | null = null
+      try {
+        resultRes = await getAttemptResult(submitRes.attempt_id)
+      } catch {
+        resultRes = null
+      }
 
       setSubmittingQuiz(false)
       setQuizzes(prev =>
@@ -607,14 +648,14 @@ export default function StudentDashboard() {
                 ...q,
                 attempted: true,
                 attemptId: submitRes.attempt_id,
-                resultRevealed: resultRes.available,
-                score: resultRes.available ? (resultRes.score ?? 0) : null,
+                resultRevealed: Boolean(resultRes?.available),
+                score: resultRes?.available ? (resultRes.score ?? 0) : null,
               }
             : q
         )
       )
 
-      if (resultRes.available) {
+      if (resultRes?.available) {
         const reviewItems: QuizReviewItem[] = (resultRes.review || []).map(r => ({
           id: r.id,
           question_text: r.question_text,
@@ -642,7 +683,7 @@ export default function StudentDashboard() {
       } else {
         setQuizResult({
           delayed: true,
-          revealMessage: resultRes.message || submitRes.message,
+          revealMessage: resultRes?.message || submitRes.message,
           score: 0,
           total: questions.length,
           wrong: 0,
@@ -653,7 +694,7 @@ export default function StudentDashboard() {
         })
       }
       setQuizScreen('result')
-      await triggerQuizEndPopupOnce(submittedQuizId, studentId)
+      await triggerQuizEndPopupOnce(submittedQuizId, studentId, submittedQuizScheduledDate)
     } catch (err: any) {
       setSubmittingQuiz(false)
       submittingRef.current = false
