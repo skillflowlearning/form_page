@@ -2,6 +2,7 @@ import { useEffect, useState, useRef, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
+import { isValidPhoneNumber, normalizePhoneInput } from '@/lib/utils'
 import {
   fetchActiveStudentQuizzes,
   fetchStudentAttempts,
@@ -114,8 +115,13 @@ export default function StudentDashboard() {
   const [onboardingName, setOnboardingName] = useState('')
   const [onboardingAge, setOnboardingAge] = useState('')
   const [onboardingCollege, setOnboardingCollege] = useState('')
+  const [onboardingPhone, setOnboardingPhone] = useState('')
   const [onboardingError, setOnboardingError] = useState('')
   const [savingOnboarding, setSavingOnboarding] = useState(false)
+  const [showPhonePopup, setShowPhonePopup] = useState(false)
+  const [phonePopupInput, setPhonePopupInput] = useState('')
+  const [phonePopupError, setPhonePopupError] = useState('')
+  const [savingPhonePopup, setSavingPhonePopup] = useState(false)
 
   // Weekly Leaderboard
   const [leaderboard, setLeaderboard] = useState<{
@@ -249,16 +255,28 @@ export default function StudentDashboard() {
         return
       }
 
+      const profPhone = (prof?.phone || '').trim()
+      const metaPhone = (user.user_metadata?.phone || '').trim()
+      let resolvedPhone = profPhone || metaPhone
+
+      if (!profPhone && metaPhone && prof) {
+        await supabase.from('profiles').update({ phone: metaPhone }).eq('id', user.id)
+      }
+
       const currentProf = prof
-        ? { ...prof, phone: prof.phone || user.user_metadata?.phone || '' }
-        : { id: user.id, email: user.email, name: '', phone: user.user_metadata?.phone || '', role: 'student', total_score: 0 }
+        ? { ...prof, phone: resolvedPhone }
+        : { id: user.id, email: user.email, name: '', phone: resolvedPhone, role: 'student', total_score: 0 }
       setProfile(currentProf)
 
       if (!prof || !prof.name?.trim() || !prof.age || !prof.college?.trim()) {
         setOnboardingName(prof?.name?.trim() && prof.name.trim() !== 'Student' ? prof.name.trim() : '')
         setOnboardingAge(prof?.age ? String(prof.age) : '')
         setOnboardingCollege(prof?.college?.trim() || '')
+        setOnboardingPhone(resolvedPhone)
         setNeedsProfileCompletion(true)
+      } else if (!resolvedPhone) {
+        setPhonePopupInput('')
+        setShowPhonePopup(true)
       }
 
       // Check both database AND local storage so it NEVER repeats for this user
@@ -851,6 +869,7 @@ export default function StudentDashboard() {
     const trimmedName = onboardingName.trim()
     const parsedAge = Number(onboardingAge)
     const trimmedCollege = onboardingCollege.trim()
+    const cleanPhone = normalizePhoneInput(onboardingPhone)
 
     if (!trimmedName) {
       setOnboardingError('Please enter your name.')
@@ -864,6 +883,10 @@ export default function StudentDashboard() {
       setOnboardingError('Please enter your college name.')
       return
     }
+    if (!isValidPhoneNumber(cleanPhone)) {
+      setOnboardingError('Please enter a valid phone number (10 to 15 digits).')
+      return
+    }
 
     setOnboardingError('')
     setSavingOnboarding(true)
@@ -875,7 +898,7 @@ export default function StudentDashboard() {
           name: trimmedName,
           age: parsedAge,
           college: trimmedCollege,
-          ...(profile.phone ? { phone: profile.phone } : {}),
+          phone: cleanPhone,
           role: profile.role || 'student',
         },
         { onConflict: 'id' }
@@ -888,6 +911,7 @@ export default function StudentDashboard() {
           full_name: trimmedName,
           age: parsedAge,
           college: trimmedCollege,
+          phone: cleanPhone,
         },
       })
 
@@ -896,12 +920,69 @@ export default function StudentDashboard() {
         name: trimmedName,
         age: parsedAge,
         college: trimmedCollege,
+        phone: cleanPhone,
       }))
       setNeedsProfileCompletion(false)
+      setShowPhonePopup(false)
     } catch (err: any) {
       setOnboardingError(err?.message || 'Failed to save your details. Please try again.')
     } finally {
       setSavingOnboarding(false)
+    }
+  }
+
+  const handleSavePhonePopup = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!profile?.id) return
+    const cleanPhone = normalizePhoneInput(phonePopupInput)
+
+    if (!isValidPhoneNumber(cleanPhone)) {
+      setPhonePopupError('Please enter a valid phone number (10 to 15 digits).')
+      return
+    }
+
+    setPhonePopupError('')
+    setSavingPhonePopup(true)
+    try {
+      const { data: updatedRows, error: updateErr } = await supabase
+        .from('profiles')
+        .update({ phone: cleanPhone })
+        .eq('id', profile.id)
+        .select('id')
+
+      if (updateErr) throw updateErr
+
+      if (!updatedRows || updatedRows.length === 0) {
+        const { error: upsertErr } = await supabase.from('profiles').upsert(
+          {
+            id: profile.id,
+            email: profile.email,
+            name: profile.name || '',
+            age: profile.age ?? null,
+            college: profile.college || '',
+            phone: cleanPhone,
+            role: profile.role || 'student',
+          },
+          { onConflict: 'id' }
+        )
+        if (upsertErr) throw upsertErr
+      }
+
+      await supabase.auth.updateUser({
+        data: {
+          phone: cleanPhone,
+        },
+      })
+
+      setProfile((prev: any) => ({
+        ...prev,
+        phone: cleanPhone,
+      }))
+      setShowPhonePopup(false)
+    } catch (err: any) {
+      setPhonePopupError(err?.message || 'Failed to save your phone number. Please try again.')
+    } finally {
+      setSavingPhonePopup(false)
     }
   }
 
@@ -927,7 +1008,7 @@ export default function StudentDashboard() {
               Tell us about yourself
             </h1>
             <p className="text-xs sm:text-sm text-[#222222]/70 font-medium">
-              Enter your name, age, and college. Your name will be displayed on your dashboard and leaderboard.
+              Enter your name, age, college, and phone number. Your name will be displayed on your dashboard and leaderboard.
             </p>
           </div>
 
@@ -974,9 +1055,21 @@ export default function StudentDashboard() {
                 className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] font-medium"
               />
             </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">Phone Number</label>
+              <input
+                type="tel"
+                inputMode="tel"
+                value={onboardingPhone}
+                onChange={e => setOnboardingPhone(e.target.value)}
+                placeholder="Enter your phone number"
+                required
+                className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] font-medium"
+              />
+            </div>
             <button
               type="submit"
-              disabled={savingOnboarding || !onboardingName.trim() || !onboardingAge.trim() || !onboardingCollege.trim()}
+              disabled={savingOnboarding || !onboardingName.trim() || !onboardingAge.trim() || !onboardingCollege.trim() || !onboardingPhone.trim()}
               className="w-full py-3.5 mt-1 rounded-full font-semibold text-sm bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer disabled:opacity-40 transition-colors"
             >
               {savingOnboarding ? 'Saving...' : 'Continue to Dashboard'}
@@ -990,12 +1083,69 @@ export default function StudentDashboard() {
   return (
     <div className="min-h-screen bg-white text-[#0A0A0A] flex flex-col font-sans select-none overflow-x-hidden">
 
+      {/* 0. Existing User Phone Registration Popup */}
+      <AnimatePresence>
+        {showPhonePopup && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 16 }}
+              transition={{ duration: 0.2 }}
+              className="w-full max-w-md rounded-3xl p-6 sm:p-7 bg-white text-[#0A0A0A] shadow-2xl border border-[#0A0A0A]/10 flex flex-col gap-4"
+            >
+              <div className="flex flex-col items-start gap-2">
+                <span className="-rotate-2 px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold inline-flex items-center gap-1.5">
+                  <Phone className="w-3.5 h-3.5 text-[#36D399]" />
+                  Registration Update
+                </span>
+                <h2 className="text-xl sm:text-2xl font-bold text-[#0A0A0A] mt-1">
+                  Submit your number for registration
+                </h2>
+                <p className="text-xs sm:text-sm text-[#222222]/70 font-medium">
+                  Please enter your active phone number to complete your registration and save it to your profile.
+                </p>
+              </div>
+
+              {phonePopupError && (
+                <div className="p-3 rounded-xl bg-[#FF0F67]/15 text-[#FF0F67] text-xs font-semibold">
+                  {phonePopupError}
+                </div>
+              )}
+
+              <form onSubmit={handleSavePhonePopup} className="flex flex-col gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">Phone Number</label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={phonePopupInput}
+                    onChange={e => setPhonePopupInput(e.target.value)}
+                    placeholder="Enter your phone number"
+                    required
+                    autoFocus
+                    className="w-full bg-[#f5f5f5] rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] font-medium"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingPhonePopup || !phonePopupInput.trim()}
+                  className="w-full py-3.5 rounded-full font-semibold text-sm bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer disabled:opacity-40 transition-colors"
+                >
+                  {savingPhonePopup ? 'Saving...' : 'Submit & Save Number'}
+                </button>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       {/* 1. Welcome AlertCard Modal */}
       <AnimatePresence>
-        {showWelcome && (
+        {showWelcome && !showPhonePopup && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-black/80 backdrop-blur-md">
             <AlertCard
-              isVisible={showWelcome}
+              isVisible={showWelcome && !showPhonePopup}
               title="Welcome to Quiz & Play"
               description="Participate in live skill quizzes, climb the real-time leaderboard and win exciting rewards."
               buttonText="Let's Go"

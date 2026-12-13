@@ -201,9 +201,41 @@ export interface StudentWithScores {
   college?: string
   age?: number | null
   phone?: string
+  created_at?: string | null
   total_score: number
   bonus_total: number
   claimed_reasons: string[]
+}
+
+export interface StudentAttemptDetail {
+  id: string
+  quiz_id: string
+  quiz_title: string
+  scheduled_date?: string | null
+  score: number | null
+  result_revealed?: boolean
+  created_at: string
+}
+
+export interface StudentBonusDetail {
+  id: string
+  points: number
+  reason: string
+  created_at: string
+}
+
+export interface StudentAdminDetail {
+  id: string
+  name: string
+  email: string
+  phone: string
+  age: number | null
+  college: string
+  total_score: number
+  created_at: string | null
+  bonus_total: number
+  bonuses: StudentBonusDetail[]
+  attempts: StudentAttemptDetail[]
 }
 
 /**
@@ -229,16 +261,17 @@ export async function awardBonusPoints(
 export async function getAllStudentsWithScores(): Promise<StudentWithScores[]> {
   const [{ data, error }, { data: profileExtras }] = await Promise.all([
     supabase.rpc('get_all_students_with_scores'),
-    supabase.from('profiles').select('id, college, age, phone').eq('role', 'student'),
+    supabase.from('profiles').select('id, college, age, phone, created_at').eq('role', 'student'),
   ])
   if (error) throw error
 
-  const extrasMap = new Map<string, { college?: string; age?: number | null; phone?: string }>()
+  const extrasMap = new Map<string, { college?: string; age?: number | null; phone?: string; created_at?: string | null }>()
   for (const p of profileExtras || []) {
     extrasMap.set(p.id, {
       college: p.college || '',
       age: p.age ?? null,
       phone: p.phone || '',
+      created_at: p.created_at ?? null,
     })
   }
 
@@ -251,11 +284,88 @@ export async function getAllStudentsWithScores(): Promise<StudentWithScores[]> {
       college: extra?.college || '',
       age: extra?.age ?? null,
       phone: extra?.phone || '',
+      created_at: extra?.created_at ?? null,
       total_score: Number(row.total_score ?? 0),
       bonus_total: Number(row.bonus_total ?? 0),
       claimed_reasons: Array.isArray(row.claimed_reasons) ? row.claimed_reasons : [],
     }
   })
+}
+
+/**
+ * Admin-only: Fetch full profile, bonus history, and quiz attempts for a single student.
+ */
+export async function fetchStudentAdminDetails(studentId: string): Promise<StudentAdminDetail> {
+  const [profileRes, bonusRes, attemptsRes] = await Promise.all([
+    supabase
+      .from('profiles')
+      .select('id, name, email, phone, age, college, total_score, created_at')
+      .eq('id', studentId)
+      .maybeSingle(),
+    supabase
+      .from('bonus_points')
+      .select('id, points, reason, created_at')
+      .eq('student_id', studentId)
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('attempts')
+      .select('id, quiz_id, score, result_revealed, created_at')
+      .eq('student_id', studentId)
+      .order('created_at', { ascending: false }),
+  ])
+
+  if (profileRes.error) throw profileRes.error
+
+  const prof = profileRes.data
+  const rawAttempts = attemptsRes.data || []
+  const quizIds = Array.from(new Set(rawAttempts.map((a: any) => a.quiz_id).filter(Boolean)))
+
+  const quizTitleMap = new Map<string, { title: string; scheduled_date?: string | null }>()
+  if (quizIds.length > 0) {
+    const { data: quizzesData } = await supabase
+      .from('quizzes')
+      .select('id, title, scheduled_date')
+      .in('id', quizIds)
+    for (const q of quizzesData || []) {
+      quizTitleMap.set(q.id, { title: q.title || 'Quiz', scheduled_date: q.scheduled_date ?? null })
+    }
+  }
+
+  const bonuses: StudentBonusDetail[] = (bonusRes.data || []).map((b: any) => ({
+    id: b.id,
+    points: Number(b.points ?? 0),
+    reason: b.reason || 'Bonus Points',
+    created_at: b.created_at,
+  }))
+
+  const attempts: StudentAttemptDetail[] = rawAttempts.map((a: any) => {
+    const qInfo = quizTitleMap.get(a.quiz_id)
+    return {
+      id: a.id,
+      quiz_id: a.quiz_id,
+      quiz_title: qInfo?.title || 'Quiz',
+      scheduled_date: qInfo?.scheduled_date ?? null,
+      score: a.score ?? null,
+      result_revealed: Boolean(a.result_revealed),
+      created_at: a.created_at,
+    }
+  })
+
+  const bonusTotal = bonuses.reduce((sum, b) => sum + b.points, 0)
+
+  return {
+    id: prof?.id || studentId,
+    name: prof?.name?.trim() || prof?.email?.split('@')[0] || 'Student',
+    email: prof?.email || '',
+    phone: prof?.phone || '',
+    age: prof?.age ?? null,
+    college: prof?.college || '',
+    total_score: Number(prof?.total_score ?? 0),
+    created_at: prof?.created_at ?? null,
+    bonus_total: bonusTotal,
+    bonuses,
+    attempts,
+  }
 }
 
 /**

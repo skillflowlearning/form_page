@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
+import { isValidPhoneNumber, normalizePhoneInput } from '@/lib/utils'
 import { Loader2, User } from 'lucide-react'
 
 export default function AuthCallback() {
@@ -11,6 +12,7 @@ export default function AuthCallback() {
   const [nameInput, setNameInput] = useState('')
   const [ageInput, setAgeInput] = useState('')
   const [collegeInput, setCollegeInput] = useState('')
+  const [phoneInput, setPhoneInput] = useState('')
   const [savingProfile, setSavingProfile] = useState(false)
 
   useEffect(() => {
@@ -22,10 +24,10 @@ export default function AuthCallback() {
         const userEmail = sessionUser.email || ''
         const defaultRole = userEmail === 'support@skillflowlearn.com' ? 'admin' : 'student'
 
-        // 1. Fetch profile to check existing role, name, age & college
+        // 1. Fetch profile to check existing role, name, age, college & phone
         const { data: profile, error: profileErr } = await supabase
           .from('profiles')
-          .select('id, role, name, age, college')
+          .select('id, role, name, age, college, phone')
           .eq('id', userId)
           .maybeSingle()
 
@@ -35,7 +37,7 @@ export default function AuthCallback() {
 
         const resolvedRole = profile?.role || defaultRole
 
-        // 2. If new student (including Google login) or profile fields are missing, ask for Name, Age & College
+        // 2. If new student (including Google login) or basic onboarding fields are missing, ask for Name, Age, College & Phone
         const isMissingStudentDetails =
           resolvedRole !== 'admin' &&
           (!profile || !profile.name?.trim() || !profile.age || !profile.college?.trim())
@@ -46,6 +48,7 @@ export default function AuthCallback() {
           setNameInput(profile?.name?.trim() || '')
           setAgeInput(profile?.age ? String(profile.age) : '')
           setCollegeInput(profile?.college?.trim() || '')
+          setPhoneInput(profile?.phone?.trim() || sessionUser.user_metadata?.phone?.trim() || '')
           setNeedsProfile(true)
           return
         }
@@ -121,6 +124,7 @@ export default function AuthCallback() {
     const trimmedName = nameInput.trim()
     const parsedAge = Number(ageInput)
     const trimmedCollege = collegeInput.trim()
+    const cleanPhone = normalizePhoneInput(phoneInput)
 
     if (!trimmedName) {
       setError('Please enter your name to continue.')
@@ -134,6 +138,10 @@ export default function AuthCallback() {
       setError('Please enter your college name to continue.')
       return
     }
+    if (!isValidPhoneNumber(cleanPhone)) {
+      setError('Please enter a valid phone number (10 to 15 digits).')
+      return
+    }
 
     setError('')
     setSavingProfile(true)
@@ -145,6 +153,7 @@ export default function AuthCallback() {
           name: trimmedName,
           age: parsedAge,
           college: trimmedCollege,
+          phone: cleanPhone,
           role: pendingUser.role,
         },
         { onConflict: 'id' }
@@ -157,6 +166,7 @@ export default function AuthCallback() {
           full_name: trimmedName,
           age: parsedAge,
           college: trimmedCollege,
+          phone: cleanPhone,
         },
       })
 
@@ -184,7 +194,7 @@ export default function AuthCallback() {
               Tell us about yourself
             </h1>
             <p className="text-xs sm:text-sm text-[#222222]/70 font-medium">
-              Enter your name, age, and college. Your name will be displayed on your dashboard and leaderboard.
+              Enter your name, age, college, and phone number. Your name will be displayed on your dashboard and leaderboard.
             </p>
           </div>
 
@@ -231,9 +241,21 @@ export default function AuthCallback() {
                 className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] font-medium"
               />
             </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">Phone Number</label>
+              <input
+                type="tel"
+                inputMode="tel"
+                value={phoneInput}
+                onChange={e => setPhoneInput(e.target.value)}
+                placeholder="Enter your phone number"
+                required
+                className="w-full bg-white rounded-xl px-4 py-3 text-sm text-[#0A0A0A] placeholder-[#222222]/40 outline-none focus:ring-2 focus:ring-[#439775] font-medium"
+              />
+            </div>
             <button
               type="submit"
-              disabled={savingProfile || !nameInput.trim() || !ageInput.trim() || !collegeInput.trim()}
+              disabled={savingProfile || !nameInput.trim() || !ageInput.trim() || !collegeInput.trim() || !phoneInput.trim()}
               className="w-full py-3.5 mt-1 rounded-full font-semibold text-sm bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer disabled:opacity-40 transition-colors"
             >
               {savingProfile ? 'Saving...' : 'Continue to Dashboard'}

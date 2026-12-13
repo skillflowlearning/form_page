@@ -7,20 +7,22 @@ import {
   awardBonusPoints,
   createScheduledQuiz,
   fetchAdminQuizzes,
+  fetchStudentAdminDetails,
   formatISTDateLabel,
   getAllStudentsWithScores,
   getISTDateOffset,
   getNext3DaySlots,
   deleteStudentAccount,
   type AdminQuizSummary,
+  type StudentAdminDetail,
   type StudentWithScores,
 } from '@/lib/quiz-backend'
 import { 
   Home, Zap, MessageSquare, Settings, Users, 
   UserPlus, LogOut, Loader2, CheckCircle2, AlertCircle,
-  Plus, Trash2, Clock, Trophy, ChevronDown, ChevronUp,
+  Plus, Trash2, Clock, Trophy, ChevronDown, ChevronUp, ChevronRight,
   Sparkles, ClipboardPaste, Check, RotateCcw, Search, X, GraduationCap,
-  Link2, Eye, Calendar
+  Link2, Eye, Calendar, Phone, Mail, User, Copy
 } from 'lucide-react'
 import { parsePastedQuestions, type ParsedQuestion } from '@/lib/question-parser'
 import { AdminQuizManager } from '@/components/AdminQuizManager'
@@ -123,6 +125,10 @@ export default function AdminDashboard() {
   const [confirmDeleteStudentId, setConfirmDeleteStudentId] = useState<string | null>(null)
   const [deletingStudentId, setDeletingStudentId] = useState<string | null>(null)
   const [customBonusMap, setCustomBonusMap] = useState<Record<string, { points: string; reason: string }>>({})
+  const [selectedStudentDetail, setSelectedStudentDetail] = useState<StudentAdminDetail | null>(null)
+  const [selectedStudentRank, setSelectedStudentRank] = useState<number | null>(null)
+  const [loadingStudentDetail, setLoadingStudentDetail] = useState(false)
+  const [copiedDetailField, setCopiedDetailField] = useState<string | null>(null)
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
   const navItems: (NavItem & { tabId: AdminTab })[] = [
@@ -644,6 +650,56 @@ export default function AdminDashboard() {
     navigate('/admin/login')
   }
 
+  const handleOpenStudentDetail = async (seed: {
+    id: string
+    name?: string
+    email?: string
+    phone?: string
+    age?: number | null
+    college?: string
+    created_at?: string | null
+    total_score?: number
+    bonus_total?: number
+    rank?: number
+  }) => {
+    const cached = allStudents.find(s => s.id === seed.id)
+    const rankedMatch = allRanked.find(r => r.id === seed.id)
+    setSelectedStudentRank(seed.rank ?? rankedMatch?.rank ?? null)
+    setSelectedStudentDetail({
+      id: seed.id,
+      name: seed.name || cached?.name || 'Student',
+      email: seed.email || cached?.email || '',
+      phone: seed.phone ?? cached?.phone ?? '',
+      age: seed.age ?? cached?.age ?? null,
+      college: seed.college ?? cached?.college ?? '',
+      total_score: seed.total_score ?? cached?.total_score ?? 0,
+      created_at: seed.created_at ?? cached?.created_at ?? null,
+      bonus_total: seed.bonus_total ?? cached?.bonus_total ?? 0,
+      bonuses: [],
+      attempts: [],
+    })
+    setLoadingStudentDetail(true)
+    try {
+      const full = await fetchStudentAdminDetails(seed.id)
+      setSelectedStudentDetail(full)
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to load full student details.')
+    } finally {
+      setLoadingStudentDetail(false)
+    }
+  }
+
+  const handleCopyDetailValue = async (field: string, value: string) => {
+    if (!value) return
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedDetailField(field)
+      setTimeout(() => setCopiedDetailField(null), 1800)
+    } catch {
+      showToast('error', 'Unable to copy to clipboard.')
+    }
+  }
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#03060f] text-white flex flex-col items-center justify-center gap-3">
@@ -790,18 +846,26 @@ export default function AdminDashboard() {
 
                 <div className="flex flex-col gap-2.5">
                   {leaderboard.map((item) => (
-                    <div key={item.id} className="p-3.5 rounded-xl bg-white/80 flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-full bg-[#0A0A0A]/90 text-white flex items-center justify-center text-xs font-bold">
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleOpenStudentDetail(item)}
+                      className="w-full text-left p-3.5 rounded-xl bg-white/80 hover:bg-white transition-all flex items-center justify-between cursor-pointer group"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-full bg-[#0A0A0A]/90 text-white flex items-center justify-center text-xs font-bold shrink-0">
                           #{item.rank}
                         </div>
-                        <div>
-                          <p className="text-sm font-bold text-[#0A0A0A]">{item.name || 'Student'}</p>
-                          <p className="text-xs text-[#222222]/60 font-medium">Rank #{item.rank}</p>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[#0A0A0A] truncate">{item.name || 'Student'}</p>
+                          <p className="text-xs text-[#222222]/60 font-medium">Rank #{item.rank} • Tap for details</p>
                         </div>
                       </div>
-                      <span className="text-sm font-bold text-[#454ADE]">{item.total_score} pts</span>
-                    </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-sm font-bold text-[#454ADE]">{item.total_score} pts</span>
+                        <ChevronRight className="w-4 h-4 text-[#222222]/40 group-hover:text-[#0A0A0A] transition-colors" />
+                      </div>
+                    </button>
                   ))}
                   {leaderboard.length === 0 && <p className="text-xs text-[#222222]/60 py-3 text-center">No scores yet.</p>}
                 </div>
@@ -846,13 +910,21 @@ export default function AdminDashboard() {
                             s.name.toLowerCase().includes(rankedSearch.trim().toLowerCase())
                           )
                           .map(student => (
-                            <div key={student.id} className="px-3.5 py-2.5 rounded-xl bg-white/75 flex items-center justify-between text-sm">
-                              <div className="flex items-center gap-3">
-                                <span className="w-8 text-xs font-mono font-bold text-[#454ADE]">#{student.rank}</span>
-                                <span className="text-[#0A0A0A] font-semibold">{student.name}</span>
+                            <button
+                              key={student.id}
+                              type="button"
+                              onClick={() => handleOpenStudentDetail(student)}
+                              className="w-full text-left px-3.5 py-2.5 rounded-xl bg-white/75 hover:bg-white transition-all flex items-center justify-between text-sm cursor-pointer group"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <span className="w-8 text-xs font-mono font-bold text-[#454ADE] shrink-0">#{student.rank}</span>
+                                <span className="text-[#0A0A0A] font-semibold truncate">{student.name}</span>
                               </div>
-                              <span className="font-bold text-[#439775]">{student.total_score} pts</span>
-                            </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-bold text-[#439775]">{student.total_score} pts</span>
+                                <ChevronRight className="w-4 h-4 text-[#222222]/40 group-hover:text-[#0A0A0A] transition-colors" />
+                              </div>
+                            </button>
                           ))}
                       </div>
                     </motion.div>
@@ -1516,7 +1588,7 @@ export default function AdminDashboard() {
                   <Search className="w-4 h-4 text-[#222222]/45 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
-                    placeholder="Search student by name, email, or college..."
+                    placeholder="Search student by name, email, phone, or college..."
                     value={studentSearch}
                     onChange={e => setStudentSearch(e.target.value)}
                     className="w-full bg-white rounded-xl pl-10 pr-9 py-2.5 text-xs sm:text-sm text-[#0A0A0A] placeholder-[#222222]/45 outline-none focus:ring-2 focus:ring-[#454ADE]"
@@ -1543,6 +1615,7 @@ export default function AdminDashboard() {
                       !query ||
                       s.name.toLowerCase().includes(query) ||
                       s.email.toLowerCase().includes(query) ||
+                      (s.phone || '').toLowerCase().includes(query) ||
                       (s.college || '').toLowerCase().includes(query)
                   )
                   if (filtered.length === 0) {
@@ -1560,7 +1633,16 @@ export default function AdminDashboard() {
                         return (
                           <div
                             key={student.id}
-                            className="rounded-xl p-3.5 bg-white/85 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => handleOpenStudentDetail(student)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                handleOpenStudentDetail(student)
+                              }
+                            }}
+                            className="rounded-xl p-3.5 bg-white/85 hover:bg-white transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 cursor-pointer"
                           >
                             <div className="min-w-0">
                               <div className="text-sm font-bold text-[#0A0A0A] truncate">{student.name}</div>
@@ -1587,7 +1669,7 @@ export default function AdminDashboard() {
                               )}
                             </div>
 
-                            <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex items-center gap-2 shrink-0" onClick={e => e.stopPropagation()}>
                               <span className="px-3 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-bold">
                                 {student.total_score} pts
                               </span>
@@ -1679,7 +1761,7 @@ export default function AdminDashboard() {
                   <Search className="w-4 h-4 text-[#222222]/45 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
-                    placeholder="Search student by name, email, or college..."
+                    placeholder="Search student by name, email, phone, or college..."
                     value={studentSearch}
                     onChange={e => setStudentSearch(e.target.value)}
                     className="w-full bg-white/90 rounded-xl pl-10 pr-9 py-2.5 text-xs sm:text-sm text-[#0A0A0A] placeholder-[#222222]/45 outline-none focus:ring-2 focus:ring-[#439775]"
@@ -1706,6 +1788,7 @@ export default function AdminDashboard() {
                       !query ||
                       s.name.toLowerCase().includes(query) ||
                       s.email.toLowerCase().includes(query) ||
+                      (s.phone || '').toLowerCase().includes(query) ||
                       (s.college || '').toLowerCase().includes(query)
                   )
                   if (filteredStudents.length === 0) {
@@ -1732,7 +1815,18 @@ export default function AdminDashboard() {
                           className="rounded-xl p-4 bg-white/85 flex flex-col gap-3 transition-all duration-200 hover:shadow-sm"
                         >
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div className="min-w-0">
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => handleOpenStudentDetail(student)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  handleOpenStudentDetail(student)
+                                }
+                              }}
+                              className="min-w-0 cursor-pointer flex-1"
+                            >
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="text-sm font-bold text-[#0A0A0A] truncate">{student.name}</span>
                                 {student.bonus_total > 0 && (
@@ -1875,6 +1969,207 @@ export default function AdminDashboard() {
 
         </AnimatePresence>
       </main>
+
+      {/* Student Full Details Modal (when admin taps any student) */}
+      <AnimatePresence>
+        {selectedStudentDetail && (
+          <div
+            onClick={() => setSelectedStudentDetail(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 16 }}
+              transition={{ duration: 0.2 }}
+              onClick={e => e.stopPropagation()}
+              className="w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-3xl bg-white text-[#0A0A0A] shadow-2xl border border-[#0A0A0A]/10 p-6 flex flex-col gap-5"
+            >
+              {/* Header */}
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-12 h-12 rounded-2xl bg-[#0A0A0A] text-white flex items-center justify-center font-bold text-lg shrink-0">
+                    {(selectedStudentDetail.name || 'S')[0].toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-lg sm:text-xl font-bold text-[#0A0A0A] truncate">
+                      {selectedStudentDetail.name}
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#454ADE]/15 text-[#454ADE] text-[11px] font-bold">
+                        {selectedStudentDetail.total_score} pts
+                      </span>
+                      {selectedStudentRank && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-[#FFF07C]/60 text-[#0A0A0A] text-[11px] font-bold">
+                          Rank #{selectedStudentRank}
+                        </span>
+                      )}
+                      {selectedStudentDetail.bonus_total > 0 && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-[#439775]/15 text-[#2c6e53] text-[11px] font-bold">
+                          +{selectedStudentDetail.bonus_total} Bonus
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedStudentDetail(null)}
+                  aria-label="Close student details"
+                  className="w-8 h-8 rounded-full bg-[#f0f0f0] hover:bg-[#e5e5e5] flex items-center justify-center text-[#0A0A0A] cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Profile Details Card */}
+              <div className="rounded-2xl bg-[#454ADE]/10 p-4 flex flex-col gap-3 text-xs sm:text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Mail className="w-4 h-4 text-[#454ADE] shrink-0" />
+                    <span className="font-medium text-[#0A0A0A] truncate">
+                      {selectedStudentDetail.email || 'No email'}
+                    </span>
+                  </div>
+                  {selectedStudentDetail.email && (
+                    <button
+                      type="button"
+                      onClick={() => handleCopyDetailValue('email', selectedStudentDetail.email)}
+                      className="px-2.5 py-1 rounded-full bg-white hover:bg-white/80 text-[11px] font-semibold text-[#0A0A0A] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {copiedDetailField === 'email' ? (
+                        <><Check className="w-3 h-3 text-[#439775]" /> Copied</>
+                      ) : (
+                        <><Copy className="w-3 h-3" /> Copy</>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Phone className="w-4 h-4 text-[#439775] shrink-0" />
+                    <span className="font-semibold text-[#0A0A0A] truncate">
+                      {selectedStudentDetail.phone || 'Not submitted yet'}
+                    </span>
+                  </div>
+                  {selectedStudentDetail.phone && (
+                    <button
+                      type="button"
+                      onClick={() => handleCopyDetailValue('phone', selectedStudentDetail.phone)}
+                      className="px-2.5 py-1 rounded-full bg-white hover:bg-white/80 text-[11px] font-semibold text-[#0A0A0A] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {copiedDetailField === 'phone' ? (
+                        <><Check className="w-3 h-3 text-[#439775]" /> Copied</>
+                      ) : (
+                        <><Copy className="w-3 h-3" /> Copy</>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <GraduationCap className="w-4 h-4 text-[#454ADE] shrink-0" />
+                  <span className="font-medium text-[#0A0A0A]">
+                    College: {selectedStudentDetail.college || 'Not provided'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <User className="w-4 h-4 text-[#439775] shrink-0" />
+                  <span className="font-medium text-[#0A0A0A]">
+                    Age: {selectedStudentDetail.age ? `${selectedStudentDetail.age} years` : 'Not provided'}
+                  </span>
+                </div>
+
+                {selectedStudentDetail.created_at && (
+                  <div className="flex items-center gap-2.5">
+                    <Calendar className="w-4 h-4 text-[#222222]/60 shrink-0" />
+                    <span className="font-medium text-[#222222]/80">
+                      Registered:{' '}
+                      {new Date(selectedStudentDetail.created_at).toLocaleDateString('en-IN', {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Quiz Attempts & Bonus History */}
+              {loadingStudentDetail ? (
+                <div className="py-4 flex items-center justify-center gap-2 text-xs text-[#222222]/60">
+                  <Loader2 className="w-4 h-4 animate-spin" /> Loading quiz &amp; bonus history...
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-col gap-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-[#222222]/60">
+                      Quiz Attempts ({selectedStudentDetail.attempts.length})
+                    </h4>
+                    {selectedStudentDetail.attempts.length === 0 ? (
+                      <p className="text-xs text-[#222222]/55 bg-[#f5f5f5] rounded-xl px-3.5 py-3">
+                        No quiz attempts yet.
+                      </p>
+                    ) : (
+                      <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto pr-1">
+                        {selectedStudentDetail.attempts.map(att => (
+                          <div
+                            key={att.id}
+                            className="rounded-xl bg-[#f5f5f5] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-semibold text-[#0A0A0A] truncate">{att.quiz_title}</p>
+                              <p className="text-[11px] text-[#222222]/55">
+                                {new Date(att.created_at).toLocaleDateString('en-IN', {
+                                  day: 'numeric',
+                                  month: 'short',
+                                  year: 'numeric',
+                                })}
+                              </p>
+                            </div>
+                            <span className="px-2.5 py-1 rounded-full bg-white text-[#454ADE] font-bold shrink-0">
+                              {att.score !== null ? `${att.score} pts` : 'Pending'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {selectedStudentDetail.bonuses.length > 0 && (
+                    <div className="flex flex-col gap-2">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-[#222222]/60">
+                        Bonus Points ({selectedStudentDetail.bonuses.length})
+                      </h4>
+                      <div className="flex flex-col gap-1.5 max-h-32 overflow-y-auto pr-1">
+                        {selectedStudentDetail.bonuses.map(b => (
+                          <div
+                            key={b.id}
+                            className="rounded-xl bg-[#439775]/12 px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <span className="font-medium text-[#0A0A0A] truncate">{b.reason}</span>
+                            <span className="font-bold text-[#2c6e53] shrink-0">+{b.points} pts</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setSelectedStudentDetail(null)}
+                className="w-full py-3 rounded-full font-semibold text-sm bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white cursor-pointer transition-colors"
+              >
+                Close
+              </button>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* Floating Pill Bottom Navigation (Phone) */}
       <div className="md:hidden">
