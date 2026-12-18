@@ -137,12 +137,18 @@ export function buildReactionsMap(
   currentUserId?: string,
   currentUserName?: string
 ): ReactionsByMessage {
+  // Enforce at most one reaction per user per message (keep latest record)
+  const dedupedByUserMsg = new Map<string, ReactionRecord>()
+  for (const rec of records) {
+    dedupedByUserMsg.set(`${rec.message_id}::${rec.user_id}`, rec)
+  }
+
   const grouped: Record<
     string,
     Record<string, { count: number; reactedByMe: boolean; reactors: ReactorInfo[] }>
   > = {}
 
-  for (const rec of records) {
+  for (const rec of dedupedByUserMsg.values()) {
     if (!grouped[rec.message_id]) grouped[rec.message_id] = {}
     if (!grouped[rec.message_id][rec.emoji]) {
       grouped[rec.message_id][rec.emoji] = { count: 0, reactedByMe: false, reactors: [] }
@@ -183,45 +189,53 @@ export function applyOptimisticReaction(
   currentUserName?: string
 ): ReactionsByMessage {
   const existing = prev[messageId] || []
-  const found = existing.find(e => e.emoji === emoji)
   const myId = currentUserId || 'me'
   const myName = currentUserName?.trim() || 'You'
+
+  // Remove any previous reaction by this user on this message (max 1 reaction per user per message)
+  const withoutMine = existing
+    .map(e => {
+      const nextReactors = e.reactors.filter(r => r.userId !== myId)
+      const hadMyId = nextReactors.length !== e.reactors.length
+      if (!e.reactedByMe && !hadMyId) return e
+      const decrement = hadMyId ? e.reactors.length - nextReactors.length : 1
+      return {
+        ...e,
+        count: Math.max(0, e.count - decrement),
+        reactedByMe: false,
+        reactors: nextReactors,
+      }
+    })
+    .filter(e => e.count > 0)
+
   let updated: EmojiCount[]
 
   if (currentlyReacted) {
-    updated = existing
-      .map(e =>
+    updated = withoutMine
+  } else {
+    const found = withoutMine.find(e => e.emoji === emoji)
+    if (found) {
+      updated = withoutMine.map(e =>
         e.emoji === emoji
           ? {
               ...e,
-              count: Math.max(0, e.count - 1),
-              reactedByMe: false,
-              reactors: e.reactors.filter(r => r.userId !== myId),
+              count: e.count + 1,
+              reactedByMe: true,
+              reactors: [...e.reactors, { userId: myId, name: myName }],
             }
           : e
       )
-      .filter(e => e.count > 0)
-  } else if (found) {
-    updated = existing.map(e =>
-      e.emoji === emoji
-        ? {
-            ...e,
-            count: e.count + 1,
-            reactedByMe: true,
-            reactors: [...e.reactors.filter(r => r.userId !== myId), { userId: myId, name: myName }],
-          }
-        : e
-    )
-  } else {
-    updated = [
-      ...existing,
-      {
-        emoji,
-        count: 1,
-        reactedByMe: true,
-        reactors: [{ userId: myId, name: myName }],
-      },
-    ]
+    } else {
+      updated = [
+        ...withoutMine,
+        {
+          emoji,
+          count: 1,
+          reactedByMe: true,
+          reactors: [{ userId: myId, name: myName }],
+        },
+      ]
+    }
   }
 
   return { ...prev, [messageId]: updated }
@@ -277,6 +291,7 @@ export async function fetchCommunityReactions(
     .from('community_reactions')
     .select('id, message_id, user_id, emoji, profiles(name, email)')
     .in('message_id', messageIds)
+    .order('created_at', { ascending: true })
 
   if (!error && Array.isArray(data)) {
     const rows: ReactionRecord[] = data.map((row: any) => {
@@ -304,6 +319,7 @@ export async function fetchCommunityReactions(
     .from('community_reactions')
     .select('id, message_id, user_id, emoji')
     .in('message_id', messageIds)
+    .order('created_at', { ascending: true })
 
   if (!plainError && Array.isArray(plainData)) {
     const rows = plainData as ReactionRecord[]
@@ -322,6 +338,54 @@ export async function fetchCommunityReactions(
   }
 }
 
+const reactionToggleQueue = new Map<string, Promise<unknown>>()
+
+async function runToggleCommunityReaction(
+  messageId: string,
+  userId: string,
+  emoji: string,
+  currentlyReacted: boolean,
+  reactorName?: string
+): Promise<{ ok: boolean; usingFallback: boolean }> {
+  // Prefer atomic RPC when migration 015 is installed
+  const { error: rpcError } = await supabase.rpc('toggle_community_reaction', {
+    p_message_id: messageId,
+    p_emoji: emoji,
+    p_remove: currentlyReacted,
+  })
+  if (!rpcError) return { ok: true, usingFallback: false }
+
+  // Table fallback: always clear any existing reaction by this user on this message first
+  const { error: deleteError } = await supabase
+    .from('community_reactions')
+    .delete()
+    .eq('message_id', messageId)
+    .eq('user_id', userId)
+
+  if (!deleteError) {
+    if (currentlyReacted) {
+      return { ok: true, usingFallback: false }
+    }
+    const { error: insertError } = await supabase.from('community_reactions').insert({
+      message_id: messageId,
+      user_id: userId,
+      emoji,
+    })
+    if (!insertError) return { ok: true, usingFallback: false }
+  }
+
+  // Fallback to localStorage if table doesn't exist yet
+  const local = readLocalReactions()
+  const stripped = local.filter(
+    r => !(r.message_id === messageId && r.user_id === userId)
+  )
+  const next = currentlyReacted
+    ? stripped
+    : [...stripped, { message_id: messageId, user_id: userId, emoji, reactor_name: reactorName }]
+  writeLocalReactions(next)
+  return { ok: true, usingFallback: true }
+}
+
 export async function toggleCommunityReaction(
   messageId: string,
   userId: string,
@@ -329,34 +393,19 @@ export async function toggleCommunityReaction(
   currentlyReacted: boolean,
   reactorName?: string
 ): Promise<{ ok: boolean; usingFallback: boolean }> {
-  if (currentlyReacted) {
-    const { error } = await supabase
-      .from('community_reactions')
-      .delete()
-      .eq('message_id', messageId)
-      .eq('user_id', userId)
-      .eq('emoji', emoji)
-
-    if (!error) return { ok: true, usingFallback: false }
-  } else {
-    const { error } = await supabase.from('community_reactions').insert({
-      message_id: messageId,
-      user_id: userId,
-      emoji,
-    })
-
-    if (!error) return { ok: true, usingFallback: false }
+  const queueKey = `${messageId}::${userId}`
+  const prev = reactionToggleQueue.get(queueKey) ?? Promise.resolve()
+  const task = prev
+    .catch(() => {})
+    .then(() => runToggleCommunityReaction(messageId, userId, emoji, currentlyReacted, reactorName))
+  reactionToggleQueue.set(queueKey, task)
+  try {
+    return await task
+  } finally {
+    if (reactionToggleQueue.get(queueKey) === task) {
+      reactionToggleQueue.delete(queueKey)
+    }
   }
-
-  // Fallback to localStorage if table doesn't exist yet
-  const local = readLocalReactions()
-  const next = currentlyReacted
-    ? local.filter(
-        r => !(r.message_id === messageId && r.user_id === userId && r.emoji === emoji)
-      )
-    : [...local, { message_id: messageId, user_id: userId, emoji, reactor_name: reactorName }]
-  writeLocalReactions(next)
-  return { ok: true, usingFallback: true }
 }
 
 const lastSeenKey = (userId: string) => `community_last_seen_${userId}`
