@@ -999,3 +999,241 @@ export async function deleteQuizzesByIds(quizIds: string[]): Promise<number> {
 export async function deleteQuizById(quizId: string): Promise<void> {
   await deleteQuizzesByIds([quizId])
 }
+
+export interface WeeklyNewUsersDayStat {
+  dateStr: string
+  dayShort: string
+  dateLabel: string
+  count: number
+  isToday: boolean
+  isFuture: boolean
+}
+
+export interface WeeklyNewUsersBucket {
+  weekOffset: number
+  label: string
+  dateRangeLabel: string
+  startDateStr: string
+  endDateStr: string
+  startMs: number
+  endMs: number
+  count: number
+  prevWeekCount: number
+  deltaFromPrev: number
+  dailyCounts: WeeklyNewUsersDayStat[]
+  users: StudentWithScores[]
+}
+
+export interface WeeklyNewUsersReport {
+  todayCount: number
+  thisWeekCount: number
+  lastWeekCount: number
+  weekOverWeekDelta: number
+  totalStudents: number
+  weeks: WeeklyNewUsersBucket[]
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const WEEK_MS = 7 * DAY_MS
+
+function formatISTShortDate(ms: number): string {
+  return new Date(ms).toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+  })
+}
+
+function formatISTDateTime(iso?: string | null): string {
+  if (!iso) return 'N/A'
+  const d = new Date(iso)
+  if (!Number.isFinite(d.getTime())) return 'N/A'
+  return d.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+/**
+ * Build an IST (Monday–Sunday) weekly report of new student signups/first logins.
+ */
+export function buildWeeklyNewUsersReport(
+  students: StudentWithScores[],
+  weeksCount = 8,
+  now = new Date()
+): WeeklyNewUsersReport {
+  const { currStartMs } = getISTWeekBounds(now)
+  const todayStr = getISTDateOffset(0, now)
+  const istOffsetMs = 330 * 60 * 1000
+  const istNow = new Date(now.getTime() + istOffsetMs)
+  const todayStartMs =
+    Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate(), 0, 0, 0, 0) -
+    istOffsetMs
+  const todayEndMs = todayStartMs + DAY_MS
+
+  const datedStudents = students
+    .map(student => {
+      const createdMs = student.created_at ? new Date(student.created_at).getTime() : NaN
+      return { student, createdMs }
+    })
+    .filter(item => Number.isFinite(item.createdMs))
+
+  const todayCount = datedStudents.filter(
+    item => item.createdMs >= todayStartMs && item.createdMs < todayEndMs
+  ).length
+
+  const countInRange = (startMs: number, endMs: number): number =>
+    datedStudents.filter(item => item.createdMs >= startMs && item.createdMs < endMs).length
+
+  const weeks: WeeklyNewUsersBucket[] = []
+
+  for (let offset = 0; offset < weeksCount; offset++) {
+    const startMs = currStartMs - offset * WEEK_MS
+    const endMs = startMs + WEEK_MS
+    const sundayMs = endMs - 1000
+
+    const startDateStr = getISTDateOffset(0, new Date(startMs))
+    const endDateStr = getISTDateOffset(0, new Date(sundayMs))
+    const dateRangeLabel = `${formatISTShortDate(startMs)} – ${formatISTShortDate(sundayMs)}`
+
+    const label =
+      offset === 0 ? 'This Week' : offset === 1 ? 'Last Week' : `${offset} Weeks Ago`
+
+    const weekUsers = datedStudents
+      .filter(item => item.createdMs >= startMs && item.createdMs < endMs)
+      .sort((a, b) => b.createdMs - a.createdMs)
+      .map(item => item.student)
+
+    const prevWeekCount = countInRange(startMs - WEEK_MS, startMs)
+
+    const dailyCounts: WeeklyNewUsersDayStat[] = []
+    for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
+      const dayStartMs = startMs + dayIdx * DAY_MS
+      const dayEndMs = dayStartMs + DAY_MS
+      const dateStr = getISTDateOffset(0, new Date(dayStartMs))
+      const dayShort = new Date(dayStartMs).toLocaleDateString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        weekday: 'short',
+      })
+      const dateLabel = formatISTShortDate(dayStartMs)
+      dailyCounts.push({
+        dateStr,
+        dayShort,
+        dateLabel,
+        count: datedStudents.filter(
+          item => item.createdMs >= dayStartMs && item.createdMs < dayEndMs
+        ).length,
+        isToday: dateStr === todayStr,
+        isFuture: dayStartMs > todayStartMs,
+      })
+    }
+
+    weeks.push({
+      weekOffset: offset,
+      label,
+      dateRangeLabel,
+      startDateStr,
+      endDateStr,
+      startMs,
+      endMs,
+      count: weekUsers.length,
+      prevWeekCount,
+      deltaFromPrev: weekUsers.length - prevWeekCount,
+      dailyCounts,
+      users: weekUsers,
+    })
+  }
+
+  const thisWeekCount = weeks[0]?.count ?? 0
+  const lastWeekCount = weeks[1]?.count ?? countInRange(currStartMs - WEEK_MS, currStartMs)
+
+  return {
+    todayCount,
+    thisWeekCount,
+    lastWeekCount,
+    weekOverWeekDelta: thisWeekCount - lastWeekCount,
+    totalStudents: students.length,
+    weeks,
+  }
+}
+
+function escapeCsvCell(value: unknown): string {
+  const str = String(value ?? '')
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`
+  }
+  return str
+}
+
+/**
+ * Format a selected week's new-users report as downloadable CSV.
+ */
+export function formatWeeklyNewUsersCsv(
+  bucket: WeeklyNewUsersBucket,
+  totals: { totalStudents: number; todayCount: number }
+): string {
+  const rows: string[][] = [
+    ['SkillFlow Weekly New Users Report'],
+    ['Week', `${bucket.label} (${bucket.dateRangeLabel})`],
+    ['New Users in Week', String(bucket.count)],
+    ['Previous Week Users', String(bucket.prevWeekCount)],
+    ['Change vs Previous Week', `${bucket.deltaFromPrev >= 0 ? '+' : ''}${bucket.deltaFromPrev}`],
+    ['Today New Users (IST)', String(totals.todayCount)],
+    ['Total Registered Students', String(totals.totalStudents)],
+    [],
+    ['Daily Breakdown (IST)'],
+    ['Date', 'Day', 'New Users'],
+    ...bucket.dailyCounts.map(d => [d.dateStr, d.dayShort, String(d.count)]),
+    [],
+    ['New Users List'],
+    ['#', 'Name', 'Email', 'Phone', 'College', 'Age', 'Joined At (IST)', 'Total Score'],
+    ...bucket.users.map((u, idx) => [
+      String(idx + 1),
+      u.name || 'Student',
+      u.email || '',
+      u.phone || '',
+      u.college || '',
+      u.age ? String(u.age) : '',
+      formatISTDateTime(u.created_at),
+      String(u.total_score ?? 0),
+    ]),
+  ]
+
+  return rows.map(row => row.map(escapeCsvCell).join(',')).join('\r\n')
+}
+
+/**
+ * Format a selected week's new-users report as readable summary text for clipboard sharing.
+ */
+export function formatWeeklyNewUsersText(bucket: WeeklyNewUsersBucket): string {
+  const deltaStr = `${bucket.deltaFromPrev >= 0 ? '+' : ''}${bucket.deltaFromPrev}`
+  const dayLines = bucket.dailyCounts
+    .map(d => `• ${d.dayShort} (${d.dateLabel}): ${d.count}`)
+    .join('\n')
+  const userLines =
+    bucket.users.length > 0
+      ? bucket.users
+          .map(
+            (u, i) =>
+              `${i + 1}. ${u.name || 'Student'} (${u.email || 'no email'}) — ${formatISTDateTime(
+                u.created_at
+              )}`
+          )
+          .join('\n')
+      : 'No new users in this week.'
+
+  return [
+    `SkillFlow Weekly New Users Report — ${bucket.label} (${bucket.dateRangeLabel})`,
+    `New Users: ${bucket.count} (${deltaStr} vs previous week: ${bucket.prevWeekCount})`,
+    '',
+    'Daily Breakdown (IST):',
+    dayLines,
+    '',
+    'New Users:',
+    userLines,
+  ].join('\n')
+}

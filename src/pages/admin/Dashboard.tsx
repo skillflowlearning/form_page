@@ -1,14 +1,17 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useMemo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { getLeaderboard, type RankedStudent } from '@/lib/leaderboard'
 import {
   awardBonusPoints,
+  buildWeeklyNewUsersReport,
   createScheduledQuiz,
   fetchAdminQuizzes,
   fetchStudentAdminDetails,
   formatISTDateLabel,
+  formatWeeklyNewUsersCsv,
+  formatWeeklyNewUsersText,
   getAdminWeeklyWinners,
   getAllStudentsWithScores,
   getISTDateOffset,
@@ -18,13 +21,15 @@ import {
   type AdminWeeklyWinner,
   type StudentAdminDetail,
   type StudentWithScores,
+  type WeeklyNewUsersBucket,
 } from '@/lib/quiz-backend'
 import { 
   Home, Zap, MessageSquare, Settings, Users, 
   UserPlus, LogOut, Loader2, CheckCircle2, AlertCircle,
   Plus, Trash2, Clock, Trophy, Crown, ChevronDown, ChevronUp, ChevronRight,
   Sparkles, ClipboardPaste, Check, RotateCcw, Search, X, GraduationCap,
-  Link2, Eye, Calendar, Phone, Mail, User, Copy
+  Link2, Eye, Calendar, Phone, Mail, User, Copy,
+  BarChart3, Download, TrendingUp, TrendingDown
 } from 'lucide-react'
 import { parsePastedQuestions, type ParsedQuestion } from '@/lib/question-parser'
 import { AdminQuizManager } from '@/components/AdminQuizManager'
@@ -132,6 +137,9 @@ export default function AdminDashboard() {
   const [selectedStudentRank, setSelectedStudentRank] = useState<number | null>(null)
   const [loadingStudentDetail, setLoadingStudentDetail] = useState(false)
   const [copiedDetailField, setCopiedDetailField] = useState<string | null>(null)
+  const [selectedReportWeekOffset, setSelectedReportWeekOffset] = useState(0)
+  const [showAllReportUsers, setShowAllReportUsers] = useState(false)
+  const [copiedWeeklyReport, setCopiedWeeklyReport] = useState(false)
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
   const navItems: (NavItem & { tabId: AdminTab })[] = [
@@ -336,6 +344,9 @@ export default function AdminDashboard() {
         { event: '*', schema: 'public', table: 'profiles' },
         () => {
           refreshAdminLeaderboard()
+          if (currentTab === 'users' || currentTab === 'settings') {
+            loadAllStudents()
+          }
         }
       )
       .on(
@@ -352,7 +363,7 @@ export default function AdminDashboard() {
     return () => {
       supabase.removeChannel(channel)
     }
-  }, [refreshAdminLeaderboard, refreshBroadcastReactions, recentMsgs, profile?.id])
+  }, [refreshAdminLeaderboard, loadAllStudents, currentTab, refreshBroadcastReactions, recentMsgs, profile?.id])
 
   // Question Draft Helpers (1 to 15 questions)
   const handleAddQuestion = () => {
@@ -708,6 +719,328 @@ export default function AdminDashboard() {
     } catch {
       showToast('error', 'Unable to copy to clipboard.')
     }
+  }
+
+  const weeklyNewUsersReport = useMemo(
+    () => buildWeeklyNewUsersReport(allStudents, 8),
+    [allStudents]
+  )
+
+  const handleCopyWeeklyReport = async (bucket: WeeklyNewUsersBucket) => {
+    try {
+      const text = formatWeeklyNewUsersText(bucket)
+      await navigator.clipboard.writeText(text)
+      setCopiedWeeklyReport(true)
+      setTimeout(() => setCopiedWeeklyReport(false), 2000)
+      showToast('success', `${bucket.label} report copied to clipboard.`)
+    } catch {
+      showToast('error', 'Unable to copy weekly report.')
+    }
+  }
+
+  const handleDownloadWeeklyReportCsv = (bucket: WeeklyNewUsersBucket) => {
+    const csv = formatWeeklyNewUsersCsv(bucket, {
+      totalStudents: weeklyNewUsersReport.totalStudents,
+      todayCount: weeklyNewUsersReport.todayCount,
+    })
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `skillflow-new-users-${bucket.startDateStr}-to-${bucket.endDateStr}.csv`
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(url)
+    showToast('success', `Downloaded ${bucket.label} CSV report.`)
+  }
+
+  const renderWeeklyNewUsersCard = () => {
+    const selectedBucket =
+      weeklyNewUsersReport.weeks.find(w => w.weekOffset === selectedReportWeekOffset) ||
+      weeklyNewUsersReport.weeks[0]
+
+    if (!selectedBucket) return null
+
+    const maxDayCount = Math.max(1, ...selectedBucket.dailyCounts.map(d => d.count))
+    const visibleUsers = showAllReportUsers
+      ? selectedBucket.users
+      : selectedBucket.users.slice(0, 5)
+    const wowDelta = weeklyNewUsersReport.weekOverWeekDelta
+
+    return (
+      <div className="rounded-xl bg-[#439775]/15 border border-[#439775]/20 hover:shadow-[-6px_6px_32px_8px_rgba(192,192,192,0.25)] transition-all duration-200 ease-in-out p-6 flex flex-col gap-4">
+        {/* Card Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-col gap-1">
+            <span className="-rotate-1 w-fit px-4 py-1.5 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold inline-flex items-center gap-2">
+              <BarChart3 className="w-3.5 h-3.5 text-[#36D399]" />
+              Weekly New Users Report
+            </span>
+            <p className="text-xs text-[#222222]/70 font-medium mt-1">
+              Track new user logins &amp; registrations week by week (IST Mon–Sun)
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleCopyWeeklyReport(selectedBucket)}
+              className="px-3 py-1.5 rounded-full bg-white/90 hover:bg-white text-[#0A0A0A] text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+            >
+              {copiedWeeklyReport ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-[#439775]" /> Copied
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 text-[#454ADE]" /> Copy
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadWeeklyReportCsv(selectedBucket)}
+              className="px-3 py-1.5 rounded-full bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Download className="w-3.5 h-3.5 text-[#FFF07C]" /> Export CSV
+            </button>
+          </div>
+        </div>
+
+        {/* Top KPI Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="rounded-xl bg-white/90 p-3.5 flex flex-col justify-between gap-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#222222]/55">
+              This Week
+            </span>
+            <div className="flex items-baseline justify-between gap-1">
+              <span className="text-2xl font-bold text-[#0A0A0A]">
+                {weeklyNewUsersReport.thisWeekCount}
+              </span>
+              <span
+                className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  wowDelta > 0
+                    ? 'bg-[#439775]/15 text-[#2c6e53]'
+                    : wowDelta < 0
+                    ? 'bg-[#FF0F67]/15 text-[#FF0F67]'
+                    : 'bg-[#f0f0f0] text-[#222222]/65'
+                }`}
+              >
+                {wowDelta > 0 ? (
+                  <TrendingUp className="w-3 h-3" />
+                ) : wowDelta < 0 ? (
+                  <TrendingDown className="w-3 h-3" />
+                ) : null}
+                {wowDelta >= 0 ? `+${wowDelta}` : wowDelta}
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-white/90 p-3.5 flex flex-col justify-between gap-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#222222]/55">
+              Today (IST)
+            </span>
+            <span className="text-2xl font-bold text-[#454ADE]">
+              {weeklyNewUsersReport.todayCount}
+            </span>
+          </div>
+
+          <div className="rounded-xl bg-white/90 p-3.5 flex flex-col justify-between gap-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#222222]/55">
+              Last Week
+            </span>
+            <span className="text-2xl font-bold text-[#0A0A0A]">
+              {weeklyNewUsersReport.lastWeekCount}
+            </span>
+          </div>
+
+          <div className="rounded-xl bg-white/90 p-3.5 flex flex-col justify-between gap-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#222222]/55">
+              All Time
+            </span>
+            <span className="text-2xl font-bold text-[#0A0A0A]">
+              {weeklyNewUsersReport.totalStudents}
+            </span>
+          </div>
+        </div>
+
+        {/* Week Selector Pills */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {weeklyNewUsersReport.weeks.map(week => {
+            const isSelected = week.weekOffset === selectedBucket.weekOffset
+            return (
+              <button
+                key={week.weekOffset}
+                type="button"
+                onClick={() => {
+                  setSelectedReportWeekOffset(week.weekOffset)
+                  setShowAllReportUsers(false)
+                }}
+                className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                  isSelected
+                    ? 'bg-[#0A0A0A] text-white shadow-xs'
+                    : 'bg-white/80 hover:bg-white text-[#0A0A0A] border border-[#0A0A0A]/10'
+                }`}
+              >
+                <span>{week.label}</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                    isSelected
+                      ? 'bg-[#36D399] text-[#0A0A0A]'
+                      : 'bg-[#439775]/15 text-[#2c6e53]'
+                  }`}
+                >
+                  {week.count}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+
+        {/* Selected Week Daily Breakdown (Mon - Sun) */}
+        <div className="rounded-xl bg-white/85 p-4 flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Calendar className="w-3.5 h-3.5 text-[#439775]" />
+              <span className="text-xs font-bold text-[#0A0A0A]">
+                {selectedBucket.label} ({selectedBucket.dateRangeLabel})
+              </span>
+            </div>
+            <span className="text-[11px] font-semibold text-[#222222]/70">
+              {selectedBucket.count} new user{selectedBucket.count === 1 ? '' : 's'}
+              {' • '}
+              <span
+                className={
+                  selectedBucket.deltaFromPrev > 0
+                    ? 'text-[#2c6e53] font-bold'
+                    : selectedBucket.deltaFromPrev < 0
+                    ? 'text-[#FF0F67] font-bold'
+                    : 'text-[#222222]/60 font-bold'
+                }
+              >
+                {selectedBucket.deltaFromPrev >= 0
+                  ? `+${selectedBucket.deltaFromPrev}`
+                  : selectedBucket.deltaFromPrev}{' '}
+                vs prev week ({selectedBucket.prevWeekCount})
+              </span>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-7 gap-1.5 pt-1">
+            {selectedBucket.dailyCounts.map(day => {
+              const barPct = day.count > 0 ? Math.max(18, Math.round((day.count / maxDayCount) * 100)) : 8
+              return (
+                <div
+                  key={day.dateStr}
+                  className={`rounded-lg p-2 flex flex-col items-center justify-between gap-1.5 ${
+                    day.isToday
+                      ? 'bg-[#454ADE]/10 ring-1 ring-[#454ADE]/40'
+                      : 'bg-[#f6f6f6]'
+                  }`}
+                >
+                  <span
+                    className={`text-xs font-bold ${
+                      day.count > 0 ? 'text-[#0A0A0A]' : 'text-[#222222]/35'
+                    }`}
+                  >
+                    {day.count}
+                  </span>
+                  <div className="w-full h-12 flex items-end justify-center">
+                    <div
+                      style={{ height: `${barPct}%` }}
+                      className={`w-3.5 sm:w-4 rounded-t-md transition-all duration-300 ${
+                        day.count === 0
+                          ? 'bg-[#0A0A0A]/10'
+                          : day.isToday
+                          ? 'bg-[#454ADE]'
+                          : 'bg-[#439775]'
+                      }`}
+                    />
+                  </div>
+                  <div className="text-center leading-tight">
+                    <div className="text-[10px] font-bold text-[#0A0A0A]">{day.dayShort}</div>
+                    <div className="text-[9px] font-medium text-[#222222]/55">
+                      {day.dateLabel}
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* New Users List for Selected Week */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-[#222222]/65">
+              New Users in {selectedBucket.label} ({selectedBucket.users.length})
+            </h4>
+            {selectedBucket.users.length > 5 && (
+              <button
+                type="button"
+                onClick={() => setShowAllReportUsers(prev => !prev)}
+                className="text-[11px] font-semibold text-[#454ADE] hover:underline cursor-pointer"
+              >
+                {showAllReportUsers
+                  ? 'Show less'
+                  : `View all (${selectedBucket.users.length})`}
+              </button>
+            )}
+          </div>
+
+          {loadingStudents && allStudents.length === 0 ? (
+            <div className="py-5 flex items-center justify-center gap-2 text-xs text-[#222222]/60 bg-white/70 rounded-xl">
+              <Loader2 className="w-4 h-4 animate-spin" /> Loading weekly user report...
+            </div>
+          ) : selectedBucket.users.length === 0 ? (
+            <p className="text-xs text-[#222222]/60 text-center py-4 bg-white/75 rounded-xl">
+              No new users logged in during {selectedBucket.label.toLowerCase()}.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2 max-h-64 overflow-y-auto pr-1">
+              {visibleUsers.map(student => (
+                <button
+                  key={student.id}
+                  type="button"
+                  onClick={() => handleOpenStudentDetail(student)}
+                  className="w-full text-left p-3 rounded-xl bg-white/85 hover:bg-white transition-all flex items-center justify-between gap-3 cursor-pointer group"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-8 h-8 rounded-full bg-[#439775]/15 text-[#2c6e53] flex items-center justify-center text-xs font-bold shrink-0">
+                      {(student.name || 'S')[0].toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold text-[#0A0A0A] truncate">
+                        {student.name || 'Student'}
+                      </p>
+                      <p className="text-[11px] text-[#222222]/60 truncate">
+                        {student.email}
+                        {student.college ? ` • ${student.college}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {student.created_at && (
+                      <span className="text-[10px] font-semibold text-[#222222]/70 bg-[#f0f0f0] px-2.5 py-1 rounded-full">
+                        {new Date(student.created_at).toLocaleString('en-IN', {
+                          timeZone: 'Asia/Kolkata',
+                          day: '2-digit',
+                          month: 'short',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    )}
+                    <ChevronRight className="w-4 h-4 text-[#222222]/40 group-hover:text-[#0A0A0A] transition-colors" />
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    )
   }
 
   const renderWeekWinnersCard = () => {
@@ -1616,8 +1949,10 @@ export default function AdminDashboard() {
             >
               <div>
                 <h2 className="text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">User Role Management</h2>
-                <p className="text-xs text-[#222222]/60 mt-1">Promote or manage students</p>
+                <p className="text-xs text-[#222222]/60 mt-1">Weekly new-user report, winners &amp; student management</p>
               </div>
+
+              {renderWeeklyNewUsersCard()}
 
               {renderWeekWinnersCard()}
 
