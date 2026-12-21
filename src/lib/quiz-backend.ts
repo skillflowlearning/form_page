@@ -72,6 +72,15 @@ export interface WeeklyRankedStudent {
   rank: number
 }
 
+export interface AdminWeeklyWinner {
+  student_id: string
+  name: string
+  email: string
+  weekly_score: number
+  rank: number
+  is_previous_week: boolean
+}
+
 /**
  * Fetch student's attempts (with attempt_mode fallback if migration 014 is pending).
  */
@@ -192,6 +201,155 @@ export async function getMyWeeklyRank(studentId: string): Promise<WeeklyRankedSt
     weekly_score: Number(row.weekly_score ?? 0),
     rank: Number(row.rank ?? 1),
   }
+}
+
+function getISTWeekBounds(now = new Date()): { currStartMs: number; prevStartMs: number } {
+  const istOffsetMs = 330 * 60 * 1000
+  const istDate = new Date(now.getTime() + istOffsetMs)
+  const daysSinceMonday = (istDate.getUTCDay() + 6) % 7
+  const currStartIstMs = Date.UTC(
+    istDate.getUTCFullYear(),
+    istDate.getUTCMonth(),
+    istDate.getUTCDate() - daysSinceMonday,
+    0,
+    0,
+    0,
+    0
+  )
+  const currStartMs = currStartIstMs - istOffsetMs
+  const prevStartMs = currStartMs - 7 * 24 * 60 * 60 * 1000
+  return { currStartMs, prevStartMs }
+}
+
+/**
+ * Admin-only: Fetch Top 3 Week Winners (name, email/ID, score, rank).
+ * Shows current week once any student attempt/bonus exists this week;
+ * otherwise carries over previous week's Top 3 for up to 1 week until a new game starts.
+ */
+export async function getAdminWeeklyWinners(): Promise<AdminWeeklyWinner[]> {
+  const { data, error } = await supabase.rpc('get_admin_weekly_winners')
+
+  if (!error && Array.isArray(data)) {
+    return data.map((row: any) => ({
+      student_id: row.student_id,
+      name: row.name || 'Student',
+      email: row.email || '',
+      weekly_score: Number(row.weekly_score ?? 0),
+      rank: Number(row.rank ?? 1),
+      is_previous_week: Boolean(row.is_previous_week),
+    }))
+  }
+
+  const msg = String(error?.message || '').toLowerCase()
+  const isMissingRpc =
+    error?.code === 'PGRST202' ||
+    error?.code === '42883' ||
+    msg.includes('get_admin_weekly_winners')
+
+  if (error && !isMissingRpc) {
+    throw error
+  }
+
+  // Fallback via admin RLS read policies if migration 016 is not yet applied
+  const { currStartMs, prevStartMs } = getISTWeekBounds()
+  const prevStartIso = new Date(prevStartMs).toISOString()
+
+  const [profRes, attRes, bonusRes] = await Promise.all([
+    supabase
+      .from('profiles')
+      .select('id, name, email, created_at')
+      .eq('role', 'student'),
+    supabase
+      .from('attempts')
+      .select('student_id, score, created_at')
+      .gte('created_at', prevStartIso),
+    supabase
+      .from('bonus_points')
+      .select('student_id, points, created_at')
+      .gte('created_at', prevStartIso),
+  ])
+
+  if (profRes.error) throw profRes.error
+  if (attRes.error) throw attRes.error
+
+  const students = new Map<string, { name: string; email: string; createdAtMs: number }>()
+  for (const p of profRes.data || []) {
+    students.set(p.id, {
+      name: p.name?.trim() || (p.email ? String(p.email).split('@')[0] : 'Student'),
+      email: p.email || '',
+      createdAtMs: p.created_at ? new Date(p.created_at).getTime() : 0,
+    })
+  }
+
+  const attempts = (attRes.data || []).filter(a => students.has(a.student_id))
+  const bonuses = (bonusRes.data || []).filter(b => students.has(b.student_id))
+
+  const hasCurrentWeekActivity =
+    attempts.some(a => new Date(a.created_at).getTime() >= currStartMs) ||
+    bonuses.some(b => new Date(b.created_at).getTime() >= currStartMs && Number(b.points ?? 0) > 0)
+
+  const winStartMs = hasCurrentWeekActivity ? currStartMs : prevStartMs
+  const winEndMs = hasCurrentWeekActivity ? Number.POSITIVE_INFINITY : currStartMs
+
+  const scoreMap = new Map<string, { score: number; participated: boolean }>()
+
+  for (const a of attempts) {
+    const t = new Date(a.created_at).getTime()
+    if (t >= winStartMs && t < winEndMs) {
+      const prev = scoreMap.get(a.student_id) || { score: 0, participated: false }
+      scoreMap.set(a.student_id, {
+        score: prev.score + Number(a.score ?? 0),
+        participated: true,
+      })
+    }
+  }
+
+  for (const b of bonuses) {
+    const t = new Date(b.created_at).getTime()
+    const pts = Number(b.points ?? 0)
+    if (t >= winStartMs && t < winEndMs && pts > 0) {
+      const prev = scoreMap.get(b.student_id) || { score: 0, participated: false }
+      scoreMap.set(b.student_id, {
+        score: prev.score + pts,
+        participated: true,
+      })
+    }
+  }
+
+  const entries = Array.from(scoreMap.entries())
+    .filter(([, val]) => val.participated)
+    .map(([studentId, val]) => {
+      const info = students.get(studentId)!
+      return {
+        student_id: studentId,
+        name: info.name,
+        email: info.email,
+        weekly_score: val.score,
+        createdAtMs: info.createdAtMs,
+      }
+    })
+    .sort((a, b) => b.weekly_score - a.weekly_score || a.createdAtMs - b.createdAtMs)
+
+  const ranked: AdminWeeklyWinner[] = []
+  let prevScore: number | null = null
+  let currentRank = 0
+
+  entries.forEach((item, idx) => {
+    if (prevScore === null || item.weekly_score !== prevScore) {
+      currentRank = idx + 1
+      prevScore = item.weekly_score
+    }
+    ranked.push({
+      student_id: item.student_id,
+      name: item.name,
+      email: item.email,
+      weekly_score: item.weekly_score,
+      rank: currentRank,
+      is_previous_week: !hasCurrentWeekActivity,
+    })
+  })
+
+  return ranked.slice(0, 3)
 }
 
 export interface StudentWithScores {
