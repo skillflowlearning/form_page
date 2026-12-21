@@ -29,8 +29,8 @@ BEGIN
   SELECT (
     EXISTS (
       SELECT 1 FROM public.profiles
-      WHERE id = v_user_id
-        AND (role = 'admin' OR email = 'support@skillflowlearn.com')
+      WHERE profiles.id = v_user_id
+        AND (profiles.role = 'admin' OR profiles.email = 'support@skillflowlearn.com')
     )
     OR (auth.jwt() ->> 'email') = 'support@skillflowlearn.com'
   ) INTO v_is_admin;
@@ -105,7 +105,7 @@ BEGIN
   LEFT JOIN bonus_scores bon ON bon.student_id = p.id
   WHERE p.role = 'student'
     AND (COALESCE(att.attempt_count, 0) > 0 OR COALESCE(bon.pts, 0) > 0)
-  ORDER BY weekly_score DESC, p.created_at ASC
+  ORDER BY (COALESCE(att.pts, 0) + COALESCE(bon.pts, 0)) DESC, p.created_at ASC
   LIMIT 3;
 END;
 $$;

@@ -240,17 +240,11 @@ export async function getAdminWeeklyWinners(): Promise<AdminWeeklyWinner[]> {
     }))
   }
 
-  const msg = String(error?.message || '').toLowerCase()
-  const isMissingRpc =
-    error?.code === 'PGRST202' ||
-    error?.code === '42883' ||
-    msg.includes('get_admin_weekly_winners')
-
-  if (error && !isMissingRpc) {
-    throw error
+  if (error) {
+    console.warn('get_admin_weekly_winners RPC fallback:', error.message)
   }
 
-  // Fallback via admin RLS read policies if migration 016 is not yet applied
+  // Fallback via admin RLS read policies if migration 016 is pending or needs re-run
   const { currStartMs, prevStartMs } = getISTWeekBounds()
   const prevStartIso = new Date(prevStartMs).toISOString()
 
