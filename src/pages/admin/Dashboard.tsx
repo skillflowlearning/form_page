@@ -59,6 +59,8 @@ interface QuestionDraft {
   correct_option: number | null
 }
 
+const MAX_QUESTIONS_PER_QUIZ = 30
+
 const createEmptyQuestion = (): QuestionDraft => ({
   question_text: '',
   options: ['', '', '', ''],
@@ -365,10 +367,10 @@ export default function AdminDashboard() {
     }
   }, [refreshAdminLeaderboard, loadAllStudents, currentTab, refreshBroadcastReactions, recentMsgs, profile?.id])
 
-  // Question Draft Helpers (1 to 15 questions)
+  // Question Draft Helpers (1 to 30 questions)
   const handleAddQuestion = () => {
-    if (questionList.length >= 15) {
-      return showToast('error', 'Maximum 15 questions allowed per quiz.')
+    if (questionList.length >= MAX_QUESTIONS_PER_QUIZ) {
+      return showToast('error', `Maximum ${MAX_QUESTIONS_PER_QUIZ} questions allowed per quiz.`)
     }
     setQuestionList(prev => [...prev, createEmptyQuestion()])
   }
@@ -422,10 +424,10 @@ export default function AdminDashboard() {
 
     const shouldReplace = mode === 'replace' || !hasExistingContent
     const existingCount = shouldReplace ? 0 : questionList.length
-    const availableSlots = 15 - existingCount
+    const availableSlots = MAX_QUESTIONS_PER_QUIZ - existingCount
 
     if (availableSlots <= 0) {
-      return showToast('error', 'Maximum 15 questions reached. Remove some or use Replace All.')
+      return showToast('error', `Maximum ${MAX_QUESTIONS_PER_QUIZ} questions reached. Remove some or use Replace All.`)
     }
 
     const itemsToAdd = parsedPreview.slice(0, availableSlots).map<QuestionDraft>(p => ({
@@ -444,7 +446,7 @@ export default function AdminDashboard() {
     if (parsedPreview.length > availableSlots) {
       showToast(
         'success',
-        `Aligned ${itemsToAdd.length} of ${parsedPreview.length} questions (15 max limit).`
+        `Aligned ${itemsToAdd.length} of ${parsedPreview.length} questions (${MAX_QUESTIONS_PER_QUIZ} max limit).`
       )
     } else if (untickedCount > 0) {
       showToast(
@@ -1360,11 +1362,11 @@ export default function AdminDashboard() {
                   <div>
                     <h2 className="text-2xl sm:text-3xl font-semibold text-[#0A0A0A]">Create / Schedule Quiz</h2>
                     <p className="text-xs text-[#222222]/60 mt-1">
-                      Add 1 to 15 questions for Today or Next 3 Days (opens 6:00 PM IST)
+                      Add 1 to {MAX_QUESTIONS_PER_QUIZ} questions for Today or Next 3 Days (opens 6:00 PM IST)
                     </p>
                   </div>
                   <span className="-rotate-2 px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-bold shrink-0">
-                    {questionList.length} / 15 Qs
+                    {questionList.length} / {MAX_QUESTIONS_PER_QUIZ} Qs
                   </span>
                 </div>
 
@@ -1587,7 +1589,7 @@ export default function AdminDashboard() {
                             const hasExistingContent = questionList.some(
                               q => q.question_text.trim() !== '' || q.options.some(o => o.trim() !== '')
                             )
-                            const remainingSlots = 15 - (hasExistingContent ? questionList.length : 0)
+                            const remainingSlots = MAX_QUESTIONS_PER_QUIZ - (hasExistingContent ? questionList.length : 0)
                             return (
                               <div className="flex flex-col sm:flex-row gap-2 pt-1">
                                 {hasExistingContent ? (
@@ -1709,11 +1711,11 @@ export default function AdminDashboard() {
                     <button
                       type="button"
                       onClick={handleAddQuestion}
-                      disabled={questionList.length >= 15}
+                      disabled={questionList.length >= MAX_QUESTIONS_PER_QUIZ}
                       className="w-full py-3 rounded-full font-semibold text-sm bg-[#454ADE]/15 hover:bg-[#454ADE]/25 text-[#0A0A0A] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                     >
                       <Plus className="w-4 h-4 text-[#454ADE]" />
-                      Add Question ({questionList.length}/15)
+                      Add Question ({questionList.length}/{MAX_QUESTIONS_PER_QUIZ})
                     </button>
 
                     {/* Publish / Schedule Quiz Button */}

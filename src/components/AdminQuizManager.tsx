@@ -36,6 +36,8 @@ interface AdminQuizManagerProps {
   showToast: (type: 'success' | 'error', text: string) => void
 }
 
+const MAX_QUESTIONS_PER_QUIZ = 30
+
 const createEmptyEditQuestion = (): EditableQuestionInput => ({
   question_text: '',
   options: ['', '', '', ''],
@@ -190,9 +192,9 @@ export function AdminQuizManager({
         : []
 
     const baseList = mode === 'replace' ? [] : editQuestions
-    const availableSlots = 15 - baseList.length
+    const availableSlots = MAX_QUESTIONS_PER_QUIZ - baseList.length
     if (availableSlots <= 0) {
-      return showToast('error', 'Maximum 15 questions reached. Remove some or use Replace All.')
+      return showToast('error', `Maximum ${MAX_QUESTIONS_PER_QUIZ} questions reached. Remove some or use Replace All.`)
     }
 
     const itemsToAdd: EditableQuestionInput[] = pastePreview.slice(0, availableSlots).map(p => ({
@@ -407,7 +409,7 @@ export function AdminQuizManager({
                 Edit Quiz Q&amp;A &amp; Live Status
               </span>
               <span className="text-xs font-semibold text-[#222222]/60">
-                {editQuestions.length} / 15 Qs
+                {editQuestions.length} / {MAX_QUESTIONS_PER_QUIZ} Qs
               </span>
             </div>
 
@@ -740,12 +742,12 @@ export function AdminQuizManager({
               <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
                 <button
                   type="button"
-                  disabled={editQuestions.length >= 15}
+                  disabled={editQuestions.length >= MAX_QUESTIONS_PER_QUIZ}
                   onClick={() => setEditQuestions(prev => [...prev, createEmptyEditQuestion()])}
                   className="py-2.5 px-4 rounded-full font-bold text-xs bg-[#454ADE]/15 hover:bg-[#454ADE]/25 text-[#0A0A0A] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
                 >
                   <Plus className="w-3.5 h-3.5 text-[#454ADE]" />
-                  Add Question ({editQuestions.length}/15)
+                  Add Question ({editQuestions.length}/{MAX_QUESTIONS_PER_QUIZ})
                 </button>
 
                 <button
