@@ -81,6 +81,26 @@ export interface AdminWeeklyWinner {
   is_previous_week: boolean
 }
 
+export type WeeklyParticipantsMode = 'auto' | 'current' | 'last_7_days' | 'previous'
+
+export interface AdminWeeklyParticipant {
+  student_id: string
+  name: string
+  email: string
+  quizzes_attempted: number
+  quiz_score: number
+  bonus_score: number
+  weekly_score: number
+  rank: number
+  is_previous_week: boolean
+}
+
+export interface AdminWeeklyParticipantsResult {
+  participants: AdminWeeklyParticipant[]
+  isPreviousWeek: boolean
+  dateRangeLabel: string
+}
+
 /**
  * Fetch student's attempts (with attempt_mode fallback if migration 014 is pending).
  */
@@ -344,6 +364,191 @@ export async function getAdminWeeklyWinners(): Promise<AdminWeeklyWinner[]> {
   })
 
   return ranked.slice(0, 3)
+}
+
+function getWeeklyParticipantsDateRangeLabel(
+  weekMode: WeeklyParticipantsMode,
+  isPreviousWeek: boolean,
+  now = new Date()
+): string {
+  const { currStartMs, prevStartMs } = getISTWeekBounds(now)
+  if (weekMode === 'last_7_days') {
+    const startMs = now.getTime() - 7 * 24 * 60 * 60 * 1000
+    return `${formatISTShortDate(startMs)} – ${formatISTShortDate(now.getTime())}`
+  }
+  const startMs = weekMode === 'previous' || isPreviousWeek ? prevStartMs : currStartMs
+  const endMs = startMs + 7 * 24 * 60 * 60 * 1000 - 1000
+  return `${formatISTShortDate(startMs)} – ${formatISTShortDate(endMs)}`
+}
+
+/**
+ * Admin-only: Fetch ALL students who took at least 1 quiz in the selected 1-week window,
+ * along with their quiz count, quiz points, bonus points, total weekly points, and rank.
+ */
+export async function getAdminWeeklyParticipants(
+  weekMode: WeeklyParticipantsMode = 'auto'
+): Promise<AdminWeeklyParticipantsResult> {
+  const now = new Date()
+  const { data, error } = await supabase.rpc('get_admin_weekly_participants', {
+    p_week_mode: weekMode,
+  })
+
+  if (!error && Array.isArray(data)) {
+    const participants: AdminWeeklyParticipant[] = data.map((row: any) => ({
+      student_id: row.student_id,
+      name: row.name || 'Student',
+      email: row.email || '',
+      quizzes_attempted: Number(row.quizzes_attempted ?? 0),
+      quiz_score: Number(row.quiz_score ?? 0),
+      bonus_score: Number(row.bonus_score ?? 0),
+      weekly_score: Number(row.weekly_score ?? 0),
+      rank: Number(row.rank ?? 1),
+      is_previous_week: Boolean(row.is_previous_week),
+    }))
+    const isPreviousWeek =
+      weekMode === 'previous' ||
+      (weekMode === 'auto' && participants.some(p => p.is_previous_week))
+    return {
+      participants,
+      isPreviousWeek,
+      dateRangeLabel: getWeeklyParticipantsDateRangeLabel(weekMode, isPreviousWeek, now),
+    }
+  }
+
+  if (error) {
+    console.warn('get_admin_weekly_participants RPC fallback:', error.message)
+  }
+
+  const { currStartMs, prevStartMs } = getISTWeekBounds(now)
+  const sevenDaysAgoMs = now.getTime() - 7 * 24 * 60 * 60 * 1000
+  const fetchStartMs = Math.min(prevStartMs, sevenDaysAgoMs)
+  const fetchStartIso = new Date(fetchStartMs).toISOString()
+
+  const [profRes, attRes, bonusRes] = await Promise.all([
+    supabase
+      .from('profiles')
+      .select('id, name, email, created_at')
+      .eq('role', 'student'),
+    supabase
+      .from('attempts')
+      .select('student_id, score, created_at')
+      .gte('created_at', fetchStartIso),
+    supabase
+      .from('bonus_points')
+      .select('student_id, points, created_at')
+      .gte('created_at', fetchStartIso),
+  ])
+
+  if (profRes.error) throw profRes.error
+  if (attRes.error) throw attRes.error
+
+  const students = new Map<string, { name: string; email: string; createdAtMs: number }>()
+  for (const p of profRes.data || []) {
+    students.set(p.id, {
+      name: p.name?.trim() || (p.email ? String(p.email).split('@')[0] : 'Student'),
+      email: p.email || '',
+      createdAtMs: p.created_at ? new Date(p.created_at).getTime() : 0,
+    })
+  }
+
+  const attempts = (attRes.data || []).filter(a => students.has(a.student_id))
+  const bonuses = (bonusRes.data || []).filter(b => students.has(b.student_id))
+
+  const hasCurrentWeekAttempts = attempts.some(
+    a => new Date(a.created_at).getTime() >= currStartMs
+  )
+
+  let winStartMs: number
+  let winEndMs: number
+  let isPreviousWeek = false
+
+  if (weekMode === 'last_7_days') {
+    winStartMs = sevenDaysAgoMs
+    winEndMs = Number.POSITIVE_INFINITY
+  } else if (weekMode === 'current') {
+    winStartMs = currStartMs
+    winEndMs = Number.POSITIVE_INFINITY
+  } else if (weekMode === 'previous') {
+    winStartMs = prevStartMs
+    winEndMs = currStartMs
+    isPreviousWeek = true
+  } else {
+    winStartMs = hasCurrentWeekAttempts ? currStartMs : prevStartMs
+    winEndMs = hasCurrentWeekAttempts ? Number.POSITIVE_INFINITY : currStartMs
+    isPreviousWeek = !hasCurrentWeekAttempts
+  }
+
+  const attemptMap = new Map<string, { count: number; score: number }>()
+  for (const a of attempts) {
+    const t = new Date(a.created_at).getTime()
+    if (t >= winStartMs && t < winEndMs) {
+      const prev = attemptMap.get(a.student_id) || { count: 0, score: 0 }
+      attemptMap.set(a.student_id, {
+        count: prev.count + 1,
+        score: prev.score + Number(a.score ?? 0),
+      })
+    }
+  }
+
+  const bonusMap = new Map<string, number>()
+  for (const b of bonuses) {
+    const t = new Date(b.created_at).getTime()
+    if (t >= winStartMs && t < winEndMs) {
+      bonusMap.set(b.student_id, (bonusMap.get(b.student_id) || 0) + Number(b.points ?? 0))
+    }
+  }
+
+  const entries = Array.from(attemptMap.entries())
+    .filter(([, att]) => att.count > 0)
+    .map(([studentId, att]) => {
+      const info = students.get(studentId)!
+      const bonusScore = bonusMap.get(studentId) || 0
+      const weeklyScore = att.score + bonusScore
+      return {
+        student_id: studentId,
+        name: info.name,
+        email: info.email,
+        quizzes_attempted: att.count,
+        quiz_score: att.score,
+        bonus_score: bonusScore,
+        weekly_score: weeklyScore,
+        createdAtMs: info.createdAtMs,
+      }
+    })
+    .sort(
+      (a, b) =>
+        b.weekly_score - a.weekly_score ||
+        b.quizzes_attempted - a.quizzes_attempted ||
+        a.createdAtMs - b.createdAtMs
+    )
+
+  const participants: AdminWeeklyParticipant[] = []
+  let prevScore: number | null = null
+  let currentRank = 0
+
+  entries.forEach((item, idx) => {
+    if (prevScore === null || item.weekly_score !== prevScore) {
+      currentRank = idx + 1
+      prevScore = item.weekly_score
+    }
+    participants.push({
+      student_id: item.student_id,
+      name: item.name,
+      email: item.email,
+      quizzes_attempted: item.quizzes_attempted,
+      quiz_score: item.quiz_score,
+      bonus_score: item.bonus_score,
+      weekly_score: item.weekly_score,
+      rank: currentRank,
+      is_previous_week: isPreviousWeek,
+    })
+  })
+
+  return {
+    participants,
+    isPreviousWeek,
+    dateRangeLabel: getWeeklyParticipantsDateRangeLabel(weekMode, isPreviousWeek, now),
+  }
 }
 
 export interface StudentWithScores {
@@ -1236,4 +1441,32 @@ export function formatWeeklyNewUsersText(bucket: WeeklyNewUsersBucket): string {
     'New Users:',
     userLines,
   ].join('\n')
+}
+
+/**
+ * Format all weekly quiz participants & their points as downloadable CSV.
+ */
+export function formatWeeklyParticipantsCsv(
+  participants: AdminWeeklyParticipant[],
+  periodLabel: string,
+  dateRangeLabel: string
+): string {
+  const rows: string[][] = [
+    ['SkillFlow Weekly Quiz Participants & Points'],
+    ['Period', `${periodLabel} (${dateRangeLabel})`],
+    ['Total Participants', String(participants.length)],
+    [],
+    ['Rank', 'Name', 'Email', 'Quizzes Attempted', 'Quiz Points', 'Bonus Points', 'Total Weekly Points'],
+    ...participants.map(p => [
+      String(p.rank),
+      p.name || 'Student',
+      p.email || '',
+      String(p.quizzes_attempted),
+      String(p.quiz_score),
+      String(p.bonus_score),
+      String(p.weekly_score),
+    ]),
+  ]
+
+  return rows.map(row => row.map(escapeCsvCell).join(',')).join('\r\n')
 }

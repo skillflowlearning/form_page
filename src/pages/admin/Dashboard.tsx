@@ -12,16 +12,18 @@ import {
   formatISTDateLabel,
   formatWeeklyNewUsersCsv,
   formatWeeklyNewUsersText,
-  getAdminWeeklyWinners,
+  formatWeeklyParticipantsCsv,
+  getAdminWeeklyParticipants,
   getAllStudentsWithScores,
   getISTDateOffset,
   getNext3DaySlots,
   deleteStudentAccount,
   type AdminQuizSummary,
-  type AdminWeeklyWinner,
+  type AdminWeeklyParticipant,
   type StudentAdminDetail,
   type StudentWithScores,
   type WeeklyNewUsersBucket,
+  type WeeklyParticipantsMode,
 } from '@/lib/quiz-backend'
 import { 
   Home, Zap, MessageSquare, Settings, Users, 
@@ -86,7 +88,13 @@ export default function AdminDashboard() {
   // Stats
   const [stats, setStats] = useState({ students: 0, quizzes: 0 })
   const [leaderboard, setLeaderboard] = useState<RankedStudent[]>([])
-  const [weeklyWinners, setWeeklyWinners] = useState<AdminWeeklyWinner[]>([])
+  const [weeklyParticipants, setWeeklyParticipants] = useState<AdminWeeklyParticipant[]>([])
+  const [weeklyParticipantsMode, setWeeklyParticipantsMode] = useState<WeeklyParticipantsMode>('auto')
+  const [weeklyParticipantsDateRange, setWeeklyParticipantsDateRange] = useState('')
+  const [weeklyParticipantsIsPrev, setWeeklyParticipantsIsPrev] = useState(false)
+  const [loadingWeeklyParticipants, setLoadingWeeklyParticipants] = useState(false)
+  const [weeklyParticipantSearch, setWeeklyParticipantSearch] = useState('')
+  const [weeklyParticipantsTopOnly, setWeeklyParticipantsTopOnly] = useState(false)
   const [allRanked, setAllRanked] = useState<RankedStudent[]>([])
   const [showAllLeaderboard, setShowAllLeaderboard] = useState(false)
 
@@ -188,12 +196,16 @@ export default function AdminDashboard() {
 
       setProfile(prof || { id: user.id, email: user.email, name: 'Admin', role: 'admin' })
 
-      // Fetch Stats & Leaderboard + Weekly Winners + Daily Post-Quiz Popup
-      const [{ count: studentCount }, { count: quizCount }, lbData, weeklyTop3, { data: msgs }, popupRes] = await Promise.all([
+      // Fetch Stats & Leaderboard + Weekly Quiz Participants + Daily Post-Quiz Popup
+      const [{ count: studentCount }, { count: quizCount }, lbData, weeklyRes, { data: msgs }, popupRes] = await Promise.all([
         supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('role', 'student'),
         supabase.from('quizzes').select('*', { count: 'exact', head: true }),
         getLeaderboard(),
-        getAdminWeeklyWinners().catch(() => [] as AdminWeeklyWinner[]),
+        getAdminWeeklyParticipants('auto').catch(() => ({
+          participants: [] as AdminWeeklyParticipant[],
+          isPreviousWeek: false,
+          dateRangeLabel: '',
+        })),
         supabase
           .from('community_messages')
           .select('*')
@@ -204,8 +216,10 @@ export default function AdminDashboard() {
       ])
 
       setStats({ students: studentCount || 0, quizzes: quizCount || 0 })
-      setLeaderboard(lbData.top3)
-      setWeeklyWinners(weeklyTop3)
+      setLeaderboard(lbData.allRanked.slice(0, 10))
+      setWeeklyParticipants(weeklyRes.participants)
+      setWeeklyParticipantsIsPrev(weeklyRes.isPreviousWeek)
+      setWeeklyParticipantsDateRange(weeklyRes.dateRangeLabel)
       setAllRanked(lbData.allRanked)
       const msgsList = (msgs || []).filter((m: any) => !isPopupSyncMessage(m.message))
       setRecentMsgs(msgsList)
@@ -231,17 +245,37 @@ export default function AdminDashboard() {
     init()
   }, [navigate])
 
+  const refreshWeeklyParticipants = useCallback(async (mode: WeeklyParticipantsMode) => {
+    setLoadingWeeklyParticipants(true)
+    try {
+      const res = await getAdminWeeklyParticipants(mode)
+      setWeeklyParticipants(res.participants)
+      setWeeklyParticipantsIsPrev(res.isPreviousWeek)
+      setWeeklyParticipantsDateRange(res.dateRangeLabel)
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to load weekly quiz participants.')
+    } finally {
+      setLoadingWeeklyParticipants(false)
+    }
+  }, [])
+
   const refreshAdminLeaderboard = useCallback(async () => {
-    const [{ count: studentCount }, lbData, weeklyTop3] = await Promise.all([
+    const [{ count: studentCount }, lbData, weeklyRes] = await Promise.all([
       supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('role', 'student'),
       getLeaderboard(),
-      getAdminWeeklyWinners().catch(() => [] as AdminWeeklyWinner[]),
+      getAdminWeeklyParticipants(weeklyParticipantsMode).catch(() => ({
+        participants: [] as AdminWeeklyParticipant[],
+        isPreviousWeek: false,
+        dateRangeLabel: '',
+      })),
     ])
     setStats(prev => ({ ...prev, students: studentCount ?? prev.students }))
-    setLeaderboard(lbData.top3)
-    setWeeklyWinners(weeklyTop3)
+    setLeaderboard(lbData.allRanked.slice(0, 10))
+    setWeeklyParticipants(weeklyRes.participants)
+    setWeeklyParticipantsIsPrev(weeklyRes.isPreviousWeek)
+    setWeeklyParticipantsDateRange(weeklyRes.dateRangeLabel)
     setAllRanked(lbData.allRanked)
-  }, [])
+  }, [weeklyParticipantsMode])
 
   const loadAllStudents = useCallback(async () => {
     setLoadingStudents(true)
@@ -316,6 +350,7 @@ export default function AdminDashboard() {
       refreshAdminLeaderboard()
     } else if (currentTab === 'quizzes' && !loading) {
       loadExistingQuizzes()
+      refreshWeeklyParticipants(weeklyParticipantsMode)
     } else if ((currentTab === 'settings' || currentTab === 'users') && !loading) {
       loadAllStudents()
       if (currentTab === 'users') {
@@ -336,7 +371,7 @@ export default function AdminDashboard() {
         })
         .catch(() => {})
     }
-  }, [currentTab, loading, refreshAdminLeaderboard, loadExistingQuizzes, loadAllStudents, refreshBroadcastReactions, profile?.id, profile?.name])
+  }, [currentTab, loading, refreshAdminLeaderboard, loadExistingQuizzes, refreshWeeklyParticipants, weeklyParticipantsMode, loadAllStudents, refreshBroadcastReactions, profile?.id, profile?.name])
 
   useEffect(() => {
     const channel = supabase
@@ -349,6 +384,20 @@ export default function AdminDashboard() {
           if (currentTab === 'users' || currentTab === 'settings') {
             loadAllStudents()
           }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'attempts' },
+        () => {
+          refreshAdminLeaderboard()
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'bonus_points' },
+        () => {
+          refreshAdminLeaderboard()
         }
       )
       .on(
@@ -1045,67 +1094,228 @@ export default function AdminDashboard() {
     )
   }
 
-  const renderWeekWinnersCard = () => {
-    const isCarryover = weeklyWinners.some(w => w.is_previous_week)
+  const handleWeeklyParticipantsModeChange = (mode: WeeklyParticipantsMode) => {
+    setWeeklyParticipantsMode(mode)
+    refreshWeeklyParticipants(mode)
+  }
+
+  const getWeeklyPeriodLabel = () => {
+    if (weeklyParticipantsMode === 'last_7_days') return 'Last 7 Days'
+    if (weeklyParticipantsMode === 'previous' || weeklyParticipantsIsPrev) {
+      return 'Last Week • Active until new game starts'
+    }
+    return 'Current Week'
+  }
+
+  const handleDownloadWeeklyParticipantsCsv = () => {
+    const periodLabel = getWeeklyPeriodLabel()
+    const csv = formatWeeklyParticipantsCsv(
+      weeklyParticipants,
+      periodLabel,
+      weeklyParticipantsDateRange || '1 Week'
+    )
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `skillflow-weekly-quiz-scores-${weeklyParticipantsMode}.csv`
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(url)
+    showToast('success', 'Downloaded weekly quiz participants CSV.')
+  }
+
+  const renderWeeklyQuizParticipantsCard = () => {
+    const query = weeklyParticipantSearch.trim().toLowerCase()
+    const baseParticipants = weeklyParticipantsTopOnly
+      ? weeklyParticipants.slice(0, 10)
+      : weeklyParticipants
+    const filteredParticipants = baseParticipants.filter(
+      p =>
+        !query ||
+        p.name.toLowerCase().includes(query) ||
+        p.email.toLowerCase().includes(query) ||
+        p.student_id.toLowerCase().includes(query)
+    )
+
+    const modeOptions: Array<{ mode: WeeklyParticipantsMode; label: string }> = [
+      { mode: 'auto', label: 'This Week' },
+      { mode: 'last_7_days', label: 'Last 7 Days' },
+      { mode: 'previous', label: 'Last Week' },
+    ]
+
     return (
       <div className="rounded-xl bg-[#FFF07C]/25 hover:shadow-[-6px_6px_32px_8px_rgba(192,192,192,0.25)] transition-all duration-200 ease-in-out p-6 flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="-rotate-2 px-4 py-1.5 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold inline-flex items-center gap-2">
-            <Crown className="w-3.5 h-3.5 text-[#FFF07C]" />
-            Top 3 Week Winners
-          </span>
-          <span className="px-3 py-1 rounded-full bg-white/85 text-[#0A0A0A] text-[11px] font-semibold">
-            {isCarryover
-              ? 'Last Week Winners • Active until new game starts'
-              : 'Current Week'}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="-rotate-2 px-4 py-1.5 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold inline-flex items-center gap-2">
+              <Crown className="w-3.5 h-3.5 text-[#FFF07C]" />
+              {weeklyParticipantsTopOnly ? 'Top 10 Week Winners' : 'Weekly Quiz Participants'}
+            </span>
+            <span className="px-3 py-1 rounded-full bg-white text-[#0A0A0A] text-[11px] font-bold">
+              {weeklyParticipants.length} {weeklyParticipants.length === 1 ? 'Student' : 'Students'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="px-3 py-1 rounded-full bg-white/85 text-[#0A0A0A] text-[11px] font-semibold">
+              {getWeeklyPeriodLabel()}
+              {weeklyParticipantsDateRange ? ` (${weeklyParticipantsDateRange})` : ''}
+            </span>
+            {weeklyParticipants.length > 0 && (
+              <button
+                type="button"
+                onClick={handleDownloadWeeklyParticipantsCsv}
+                className="px-3 py-1 rounded-full bg-[#0A0A0A]/90 hover:bg-[#0A0A0A] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <Download className="w-3 h-3 text-[#FFF07C]" /> CSV
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-col gap-2.5">
-          {weeklyWinners.map(winner => (
+        {/* 1-Week Window Filter Pills + Top 10 / All Toggle + Search */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {modeOptions.map(opt => {
+              const active = weeklyParticipantsMode === opt.mode
+              return (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  onClick={() => handleWeeklyParticipantsModeChange(opt.mode)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition-all ${
+                    active
+                      ? 'bg-[#0A0A0A] text-white shadow-xs'
+                      : 'bg-white/85 hover:bg-white text-[#0A0A0A] border border-[#0A0A0A]/10'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
             <button
-              key={winner.student_id}
               type="button"
-              onClick={() =>
-                handleOpenStudentDetail({
-                  id: winner.student_id,
-                  name: winner.name,
-                  email: winner.email,
-                  rank: winner.rank,
-                })
-              }
-              className="w-full text-left p-3.5 rounded-xl bg-white/85 hover:bg-white transition-all flex items-center justify-between gap-3 cursor-pointer group"
+              onClick={() => setWeeklyParticipantsTopOnly(false)}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition-all ${
+                !weeklyParticipantsTopOnly
+                  ? 'bg-[#439775] text-white shadow-xs'
+                  : 'bg-white/85 hover:bg-white text-[#0A0A0A] border border-[#0A0A0A]/10'
+              }`}
             >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-full bg-[#0A0A0A]/90 text-white flex items-center justify-center text-xs font-bold shrink-0">
-                  #{winner.rank}
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-[#0A0A0A] truncate">
-                    {winner.name || 'Student'}
-                  </p>
-                  <p className="text-xs text-[#222222]/65 font-medium truncate">
-                    {winner.email ? `${winner.email} • ` : ''}
-                    <span className="font-mono">
-                      ID: {winner.student_id.slice(0, 8).toUpperCase()}
-                    </span>
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-sm font-bold text-[#439775]">
-                  {winner.weekly_score} pts
-                </span>
-                <ChevronRight className="w-4 h-4 text-[#222222]/40 group-hover:text-[#0A0A0A] transition-colors" />
-              </div>
+              All ({weeklyParticipants.length})
             </button>
-          ))}
-          {weeklyWinners.length === 0 && (
-            <p className="text-xs text-[#222222]/60 py-3 text-center">
-              No weekly winners yet.
-            </p>
-          )}
+            <button
+              type="button"
+              onClick={() => setWeeklyParticipantsTopOnly(true)}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition-all ${
+                weeklyParticipantsTopOnly
+                  ? 'bg-[#454ADE] text-white shadow-xs'
+                  : 'bg-white/85 hover:bg-white text-[#0A0A0A] border border-[#0A0A0A]/10'
+              }`}
+            >
+              Top 10 Winners
+            </button>
+          </div>
+
+          <div className="relative w-full sm:w-64">
+            <Search className="w-3.5 h-3.5 text-[#222222]/45 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              placeholder="Search name or email..."
+              value={weeklyParticipantSearch}
+              onChange={e => setWeeklyParticipantSearch(e.target.value)}
+              className="w-full bg-white/90 rounded-full pl-8 pr-8 py-1.5 text-xs text-[#0A0A0A] placeholder-[#222222]/45 outline-none focus:ring-2 focus:ring-[#0A0A0A]/30"
+            />
+            {weeklyParticipantSearch && (
+              <button
+                type="button"
+                onClick={() => setWeeklyParticipantSearch('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#222222]/50 hover:text-[#0A0A0A] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* All Participants List (with Ranks, Quiz Count & Weekly Points) */}
+        {loadingWeeklyParticipants ? (
+          <div className="py-6 flex items-center justify-center gap-2 text-xs text-[#222222]/60 bg-white/70 rounded-xl">
+            <Loader2 className="w-4 h-4 animate-spin" /> Loading weekly quiz participants...
+          </div>
+        ) : filteredParticipants.length === 0 ? (
+          <p className="text-xs text-[#222222]/60 py-4 text-center bg-white/70 rounded-xl">
+            {query
+              ? `No participant matched "${weeklyParticipantSearch.trim()}".`
+              : 'No students attempted a quiz in this 1-week window yet.'}
+          </p>
+        ) : (
+          <div className="flex flex-col gap-2 max-h-[420px] overflow-y-auto pr-1">
+            {filteredParticipants.map(participant => (
+              <button
+                key={participant.student_id}
+                type="button"
+                onClick={() =>
+                  handleOpenStudentDetail({
+                    id: participant.student_id,
+                    name: participant.name,
+                    email: participant.email,
+                    rank: participant.rank,
+                  })
+                }
+                className="w-full text-left p-3.5 rounded-xl bg-white/85 hover:bg-white transition-all flex items-center justify-between gap-3 cursor-pointer group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                      participant.rank === 1
+                        ? 'bg-[#0A0A0A] text-[#FFF07C]'
+                        : participant.rank <= 3
+                        ? 'bg-[#0A0A0A]/85 text-white'
+                        : participant.rank <= 10
+                        ? 'bg-[#454ADE] text-white'
+                        : 'bg-[#f0f0f0] text-[#0A0A0A]'
+                    }`}
+                  >
+                    #{participant.rank}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <p className="text-sm font-bold text-[#0A0A0A] truncate">
+                        {participant.name || 'Student'}
+                      </p>
+                      <span className="px-2 py-0.5 rounded-full bg-[#454ADE]/12 text-[#454ADE] text-[10px] font-bold shrink-0">
+                        {participant.quizzes_attempted}{' '}
+                        {participant.quizzes_attempted === 1 ? 'quiz' : 'quizzes'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#222222]/65 font-medium truncate">
+                      {participant.email ? `${participant.email} • ` : ''}
+                      <span className="font-mono">
+                        ID: {participant.student_id.slice(0, 8).toUpperCase()}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="text-right">
+                    <span className="text-sm font-bold text-[#439775] block">
+                      {participant.weekly_score} pts
+                    </span>
+                    {participant.bonus_score > 0 && (
+                      <span className="text-[10px] font-semibold text-[#222222]/55 block">
+                        {participant.quiz_score} quiz + {participant.bonus_score} bonus
+                      </span>
+                    )}
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#222222]/40 group-hover:text-[#0A0A0A] transition-colors" />
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     )
   }
@@ -1229,8 +1439,8 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
-              {/* Top 3 Week Winners (carried over up to 1 week until a new game starts) */}
-              {renderWeekWinnersCard()}
+              {/* All Weekly Quiz Participants & Points */}
+              {renderWeeklyQuizParticipantsCard()}
 
               {/* Leaderboard */}
               <div className="rounded-xl bg-[#454ADE]/15 hover:shadow-[-6px_6px_32px_8px_rgba(192,192,192,0.25)] transition-all duration-200 ease-in-out p-6 flex flex-col gap-4">
@@ -1238,11 +1448,11 @@ export default function AdminDashboard() {
                   <div className="flex items-center gap-3">
                     <span className="-rotate-2 px-4 py-1.5 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold inline-flex items-center gap-2">
                       <Trophy className="w-3.5 h-3.5 text-[#FFF07C]" />
-                      Top 3 Performing Students
+                      Top 10 Performing Students
                     </span>
                   </div>
 
-                  {allRanked.length > 3 && (
+                  {allRanked.length > 10 && (
                     <button
                       type="button"
                       onClick={() => setShowAllLeaderboard(prev => !prev)}
@@ -1745,6 +1955,8 @@ export default function AdminDashboard() {
                 onLeaderboardRefresh={refreshAdminLeaderboard}
                 showToast={showToast}
               />
+
+              {renderWeeklyQuizParticipantsCard()}
             </motion.div>
           )}
 
@@ -1956,7 +2168,7 @@ export default function AdminDashboard() {
 
               {renderWeeklyNewUsersCard()}
 
-              {renderWeekWinnersCard()}
+              {renderWeeklyQuizParticipantsCard()}
 
               <div className="rounded-xl p-6 bg-[#FFF07C]/25 hover:scale-[1.01] hover:rotate-1 hover:shadow-[-6px_6px_32px_8px_rgba(192,192,192,0.25)] transition-all duration-200 ease-in-out flex flex-col gap-3">
                 <span className="-rotate-2 w-fit px-3.5 py-1 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold inline-flex items-center gap-2">
