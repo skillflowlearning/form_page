@@ -13,7 +13,7 @@ import {
   formatWeeklyNewUsersCsv,
   formatWeeklyNewUsersText,
   formatWeeklyParticipantsCsv,
-  getAdminWeeklyParticipants,
+  getAdminLatestQuizParticipants,
   getAllStudentsWithScores,
   getISTDateOffset,
   getNext3DaySlots,
@@ -23,7 +23,6 @@ import {
   type StudentAdminDetail,
   type StudentWithScores,
   type WeeklyNewUsersBucket,
-  type WeeklyParticipantsMode,
 } from '@/lib/quiz-backend'
 import { 
   Home, Zap, MessageSquare, Settings, Users, 
@@ -79,6 +78,18 @@ D) useRef
 A) HyperText Transfer Protocol   B) High Text Transfer Protocol
 C) Hyperlink Text Process        D) Hyper Tool Transfer Path`
 
+const applyAdminDenseRank = (list: RankedStudent[]): RankedStudent[] => {
+  let rank = 0
+  let prevScore: number | null = null
+  return list.map(item => {
+    if (prevScore === null || item.total_score !== prevScore) {
+      rank += 1
+      prevScore = item.total_score
+    }
+    return { ...item, rank }
+  })
+}
+
 export default function AdminDashboard() {
   const navigate = useNavigate()
   const [activeTabIdx, setActiveTabIdx] = useState(0)
@@ -89,9 +100,9 @@ export default function AdminDashboard() {
   const [stats, setStats] = useState({ students: 0, quizzes: 0 })
   const [leaderboard, setLeaderboard] = useState<RankedStudent[]>([])
   const [weeklyParticipants, setWeeklyParticipants] = useState<AdminWeeklyParticipant[]>([])
-  const [weeklyParticipantsMode, setWeeklyParticipantsMode] = useState<WeeklyParticipantsMode>('auto')
-  const [weeklyParticipantsDateRange, setWeeklyParticipantsDateRange] = useState('')
-  const [weeklyParticipantsIsPrev, setWeeklyParticipantsIsPrev] = useState(false)
+  const [latestQuizTitles, setLatestQuizTitles] = useState<string[]>([])
+  const [latestQuizResetWaiting, setLatestQuizResetWaiting] = useState(false)
+  const [activeLiveQuizTitle, setActiveLiveQuizTitle] = useState('')
   const [loadingWeeklyParticipants, setLoadingWeeklyParticipants] = useState(false)
   const [weeklyParticipantSearch, setWeeklyParticipantSearch] = useState('')
   const [weeklyParticipantsTopOnly, setWeeklyParticipantsTopOnly] = useState(false)
@@ -196,15 +207,17 @@ export default function AdminDashboard() {
 
       setProfile(prof || { id: user.id, email: user.email, name: 'Admin', role: 'admin' })
 
-      // Fetch Stats & Leaderboard + Weekly Quiz Participants + Daily Post-Quiz Popup
-      const [{ count: studentCount }, { count: quizCount }, lbData, weeklyRes, { data: msgs }, popupRes] = await Promise.all([
+      // Fetch Stats & Leaderboard + Latest 3 Quizzes Participants + Daily Post-Quiz Popup
+      const [{ count: studentCount }, { count: quizCount }, lbData, latestRes, { data: msgs }, popupRes] = await Promise.all([
         supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('role', 'student'),
         supabase.from('quizzes').select('*', { count: 'exact', head: true }),
         getLeaderboard(),
-        getAdminWeeklyParticipants('auto').catch(() => ({
+        getAdminLatestQuizParticipants().catch(() => ({
           participants: [] as AdminWeeklyParticipant[],
-          isPreviousWeek: false,
-          dateRangeLabel: '',
+          quizTitles: [] as string[],
+          quizCount: 0,
+          isResetWaiting: false,
+          activeLiveQuizTitle: '',
         })),
         supabase
           .from('community_messages')
@@ -215,12 +228,14 @@ export default function AdminDashboard() {
         fetchTodayQuizEndPopup().catch(() => ({ config: null, usingFallback: false })),
       ])
 
+      const denseRanked = applyAdminDenseRank(lbData.allRanked)
       setStats({ students: studentCount || 0, quizzes: quizCount || 0 })
-      setLeaderboard(lbData.allRanked.slice(0, 10))
-      setWeeklyParticipants(weeklyRes.participants)
-      setWeeklyParticipantsIsPrev(weeklyRes.isPreviousWeek)
-      setWeeklyParticipantsDateRange(weeklyRes.dateRangeLabel)
-      setAllRanked(lbData.allRanked)
+      setLeaderboard(denseRanked.slice(0, 10))
+      setWeeklyParticipants(latestRes.participants)
+      setLatestQuizTitles(latestRes.quizTitles)
+      setLatestQuizResetWaiting(latestRes.isResetWaiting)
+      setActiveLiveQuizTitle(latestRes.activeLiveQuizTitle)
+      setAllRanked(denseRanked)
       const msgsList = (msgs || []).filter((m: any) => !isPopupSyncMessage(m.message))
       setRecentMsgs(msgsList)
       if (popupRes?.config) {
@@ -245,37 +260,42 @@ export default function AdminDashboard() {
     init()
   }, [navigate])
 
-  const refreshWeeklyParticipants = useCallback(async (mode: WeeklyParticipantsMode) => {
+  const refreshWeeklyParticipants = useCallback(async () => {
     setLoadingWeeklyParticipants(true)
     try {
-      const res = await getAdminWeeklyParticipants(mode)
+      const res = await getAdminLatestQuizParticipants()
       setWeeklyParticipants(res.participants)
-      setWeeklyParticipantsIsPrev(res.isPreviousWeek)
-      setWeeklyParticipantsDateRange(res.dateRangeLabel)
+      setLatestQuizTitles(res.quizTitles)
+      setLatestQuizResetWaiting(res.isResetWaiting)
+      setActiveLiveQuizTitle(res.activeLiveQuizTitle)
     } catch (err: any) {
-      showToast('error', err?.message || 'Failed to load weekly quiz participants.')
+      showToast('error', err?.message || 'Failed to load latest quiz participants.')
     } finally {
       setLoadingWeeklyParticipants(false)
     }
   }, [])
 
   const refreshAdminLeaderboard = useCallback(async () => {
-    const [{ count: studentCount }, lbData, weeklyRes] = await Promise.all([
+    const [{ count: studentCount }, lbData, latestRes] = await Promise.all([
       supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('role', 'student'),
       getLeaderboard(),
-      getAdminWeeklyParticipants(weeklyParticipantsMode).catch(() => ({
+      getAdminLatestQuizParticipants().catch(() => ({
         participants: [] as AdminWeeklyParticipant[],
-        isPreviousWeek: false,
-        dateRangeLabel: '',
+        quizTitles: [] as string[],
+        quizCount: 0,
+        isResetWaiting: false,
+        activeLiveQuizTitle: '',
       })),
     ])
+    const denseRanked = applyAdminDenseRank(lbData.allRanked)
     setStats(prev => ({ ...prev, students: studentCount ?? prev.students }))
-    setLeaderboard(lbData.allRanked.slice(0, 10))
-    setWeeklyParticipants(weeklyRes.participants)
-    setWeeklyParticipantsIsPrev(weeklyRes.isPreviousWeek)
-    setWeeklyParticipantsDateRange(weeklyRes.dateRangeLabel)
-    setAllRanked(lbData.allRanked)
-  }, [weeklyParticipantsMode])
+    setLeaderboard(denseRanked.slice(0, 10))
+    setWeeklyParticipants(latestRes.participants)
+    setLatestQuizTitles(latestRes.quizTitles)
+    setLatestQuizResetWaiting(latestRes.isResetWaiting)
+    setActiveLiveQuizTitle(latestRes.activeLiveQuizTitle)
+    setAllRanked(denseRanked)
+  }, [])
 
   const loadAllStudents = useCallback(async () => {
     setLoadingStudents(true)
@@ -350,7 +370,7 @@ export default function AdminDashboard() {
       refreshAdminLeaderboard()
     } else if (currentTab === 'quizzes' && !loading) {
       loadExistingQuizzes()
-      refreshWeeklyParticipants(weeklyParticipantsMode)
+      refreshWeeklyParticipants()
     } else if ((currentTab === 'settings' || currentTab === 'users') && !loading) {
       loadAllStudents()
       if (currentTab === 'users') {
@@ -371,7 +391,7 @@ export default function AdminDashboard() {
         })
         .catch(() => {})
     }
-  }, [currentTab, loading, refreshAdminLeaderboard, loadExistingQuizzes, refreshWeeklyParticipants, weeklyParticipantsMode, loadAllStudents, refreshBroadcastReactions, profile?.id, profile?.name])
+  }, [currentTab, loading, refreshAdminLeaderboard, loadExistingQuizzes, refreshWeeklyParticipants, loadAllStudents, refreshBroadcastReactions, profile?.id, profile?.name])
 
   useEffect(() => {
     const channel = supabase
@@ -389,6 +409,13 @@ export default function AdminDashboard() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'attempts' },
+        () => {
+          refreshAdminLeaderboard()
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'quizzes' },
         () => {
           refreshAdminLeaderboard()
         }
@@ -571,7 +598,7 @@ export default function AdminDashboard() {
       setPublishLive(true)
       setQuestionList([createEmptyQuestion()])
       setStats(prev => ({ ...prev, quizzes: prev.quizzes + 1 }))
-      await loadExistingQuizzes()
+      await Promise.all([loadExistingQuizzes(), refreshAdminLeaderboard()])
     } catch (err: any) {
       showToast('error', err?.message || 'Failed to publish quiz.')
     } finally {
@@ -1094,36 +1121,18 @@ export default function AdminDashboard() {
     )
   }
 
-  const handleWeeklyParticipantsModeChange = (mode: WeeklyParticipantsMode) => {
-    setWeeklyParticipantsMode(mode)
-    refreshWeeklyParticipants(mode)
-  }
-
-  const getWeeklyPeriodLabel = () => {
-    if (weeklyParticipantsMode === 'last_7_days') return 'Last 7 Days'
-    if (weeklyParticipantsMode === 'previous' || weeklyParticipantsIsPrev) {
-      return 'Last Week • Active until new game starts'
-    }
-    return 'Current Week'
-  }
-
   const handleDownloadWeeklyParticipantsCsv = () => {
-    const periodLabel = getWeeklyPeriodLabel()
-    const csv = formatWeeklyParticipantsCsv(
-      weeklyParticipants,
-      periodLabel,
-      weeklyParticipantsDateRange || '1 Week'
-    )
+    const csv = formatWeeklyParticipantsCsv(weeklyParticipants, latestQuizTitles)
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `skillflow-weekly-quiz-scores-${weeklyParticipantsMode}.csv`
+    link.download = 'skillflow-latest-3-quizzes-winners.csv'
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
     URL.revokeObjectURL(url)
-    showToast('success', 'Downloaded weekly quiz participants CSV.')
+    showToast('success', 'Downloaded latest 3 quizzes CSV.')
   }
 
   const renderWeeklyQuizParticipantsCard = () => {
@@ -1139,19 +1148,13 @@ export default function AdminDashboard() {
         p.student_id.toLowerCase().includes(query)
     )
 
-    const modeOptions: Array<{ mode: WeeklyParticipantsMode; label: string }> = [
-      { mode: 'auto', label: 'This Week' },
-      { mode: 'last_7_days', label: 'Last 7 Days' },
-      { mode: 'previous', label: 'Last Week' },
-    ]
-
     return (
       <div className="rounded-xl bg-[#FFF07C]/25 hover:shadow-[-6px_6px_32px_8px_rgba(192,192,192,0.25)] transition-all duration-200 ease-in-out p-6 flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="-rotate-2 px-4 py-1.5 rounded-full bg-[#0A0A0A]/90 text-white text-xs font-semibold inline-flex items-center gap-2">
               <Crown className="w-3.5 h-3.5 text-[#FFF07C]" />
-              {weeklyParticipantsTopOnly ? 'Top 10 Week Winners' : 'Weekly Quiz Participants'}
+              {weeklyParticipantsTopOnly ? 'Top 10 Quiz Winners' : 'Latest 3 Quizzes Participants'}
             </span>
             <span className="px-3 py-1 rounded-full bg-white text-[#0A0A0A] text-[11px] font-bold">
               {weeklyParticipants.length} {weeklyParticipants.length === 1 ? 'Student' : 'Students'}
@@ -1160,8 +1163,9 @@ export default function AdminDashboard() {
 
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="px-3 py-1 rounded-full bg-white/85 text-[#0A0A0A] text-[11px] font-semibold">
-              {getWeeklyPeriodLabel()}
-              {weeklyParticipantsDateRange ? ` (${weeklyParticipantsDateRange})` : ''}
+              {latestQuizResetWaiting
+                ? 'New Quiz Live • Winners Reset'
+                : `Latest ${latestQuizTitles.length || 3} ${latestQuizTitles.length === 1 ? 'Quiz' : 'Quizzes'}`}
             </span>
             {weeklyParticipants.length > 0 && (
               <button
@@ -1175,26 +1179,23 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        {/* 1-Week Window Filter Pills + Top 10 / All Toggle + Search */}
+        {latestQuizTitles.length > 0 && !latestQuizResetWaiting && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#222222]/75 font-medium">
+            <span className="font-bold text-[#0A0A0A]">Included:</span>
+            {latestQuizTitles.map((title, idx) => (
+              <span
+                key={`${title}-${idx}`}
+                className="px-2.5 py-0.5 rounded-full bg-white/80 text-[#0A0A0A] font-semibold"
+              >
+                {title}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* All / Top 10 Winners Toggle + Search */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-1.5 flex-wrap">
-            {modeOptions.map(opt => {
-              const active = weeklyParticipantsMode === opt.mode
-              return (
-                <button
-                  key={opt.mode}
-                  type="button"
-                  onClick={() => handleWeeklyParticipantsModeChange(opt.mode)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition-all ${
-                    active
-                      ? 'bg-[#0A0A0A] text-white shadow-xs'
-                      : 'bg-white/85 hover:bg-white text-[#0A0A0A] border border-[#0A0A0A]/10'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              )
-            })}
             <button
               type="button"
               onClick={() => setWeeklyParticipantsTopOnly(false)}
@@ -1240,16 +1241,25 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        {/* All Participants List (with Ranks, Quiz Count & Weekly Points) */}
+        {/* All Participants List (Dense Rank: 1, 1, 1 -> 2 -> 3) */}
         {loadingWeeklyParticipants ? (
           <div className="py-6 flex items-center justify-center gap-2 text-xs text-[#222222]/60 bg-white/70 rounded-xl">
-            <Loader2 className="w-4 h-4 animate-spin" /> Loading weekly quiz participants...
+            <Loader2 className="w-4 h-4 animate-spin" /> Loading latest quiz participants...
+          </div>
+        ) : latestQuizResetWaiting ? (
+          <div className="py-6 px-4 text-center bg-white/80 rounded-xl flex flex-col items-center gap-1.5">
+            <span className="text-xs font-bold text-[#0A0A0A]">
+              New quiz &ldquo;{activeLiveQuizTitle}&rdquo; is LIVE!
+            </span>
+            <span className="text-xs text-[#222222]/65">
+              Winners reset — new rankings will appear as soon as students submit this quiz.
+            </span>
           </div>
         ) : filteredParticipants.length === 0 ? (
           <p className="text-xs text-[#222222]/60 py-4 text-center bg-white/70 rounded-xl">
             {query
               ? `No participant matched "${weeklyParticipantSearch.trim()}".`
-              : 'No students attempted a quiz in this 1-week window yet.'}
+              : 'No students attempted the latest quizzes yet.'}
           </p>
         ) : (
           <div className="flex flex-col gap-2 max-h-[420px] overflow-y-auto pr-1">
@@ -1272,8 +1282,10 @@ export default function AdminDashboard() {
                     className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
                       participant.rank === 1
                         ? 'bg-[#0A0A0A] text-[#FFF07C]'
-                        : participant.rank <= 3
+                        : participant.rank === 2
                         ? 'bg-[#0A0A0A]/85 text-white'
+                        : participant.rank === 3
+                        ? 'bg-[#439775] text-white'
                         : participant.rank <= 10
                         ? 'bg-[#454ADE] text-white'
                         : 'bg-[#f0f0f0] text-[#0A0A0A]'

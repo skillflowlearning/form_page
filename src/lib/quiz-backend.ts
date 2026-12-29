@@ -81,8 +81,6 @@ export interface AdminWeeklyWinner {
   is_previous_week: boolean
 }
 
-export type WeeklyParticipantsMode = 'auto' | 'current' | 'last_7_days' | 'previous'
-
 export interface AdminWeeklyParticipant {
   student_id: string
   name: string
@@ -92,13 +90,14 @@ export interface AdminWeeklyParticipant {
   bonus_score: number
   weekly_score: number
   rank: number
-  is_previous_week: boolean
 }
 
-export interface AdminWeeklyParticipantsResult {
+export interface AdminLatestQuizParticipantsResult {
   participants: AdminWeeklyParticipant[]
-  isPreviousWeek: boolean
-  dateRangeLabel: string
+  quizTitles: string[]
+  quizCount: number
+  isResetWaiting: boolean
+  activeLiveQuizTitle: string
 }
 
 /**
@@ -366,77 +365,67 @@ export async function getAdminWeeklyWinners(): Promise<AdminWeeklyWinner[]> {
   return ranked.slice(0, 3)
 }
 
-function getWeeklyParticipantsDateRangeLabel(
-  weekMode: WeeklyParticipantsMode,
-  isPreviousWeek: boolean,
-  now = new Date()
-): string {
-  const { currStartMs, prevStartMs } = getISTWeekBounds(now)
-  if (weekMode === 'last_7_days') {
-    const startMs = now.getTime() - 7 * 24 * 60 * 60 * 1000
-    return `${formatISTShortDate(startMs)} – ${formatISTShortDate(now.getTime())}`
-  }
-  const startMs = weekMode === 'previous' || isPreviousWeek ? prevStartMs : currStartMs
-  const endMs = startMs + 7 * 24 * 60 * 60 * 1000 - 1000
-  return `${formatISTShortDate(startMs)} – ${formatISTShortDate(endMs)}`
-}
-
 /**
- * Admin-only: Fetch ALL students who took at least 1 quiz in the selected 1-week window,
- * along with their quiz count, quiz points, bonus points, total weekly points, and rank.
+ * Admin-only: Fetch ALL students & points for the latest 3 quizzes using DENSE_RANK (1, 1, 1 -> 2 -> 3).
+ * Resets winners when a newer live quiz (is_active = true, scheduled_date <= today IST) is activated
+ * and has 0 attempts yet; until a new quiz goes live, previous winners stay visible.
  */
-export async function getAdminWeeklyParticipants(
-  weekMode: WeeklyParticipantsMode = 'auto'
-): Promise<AdminWeeklyParticipantsResult> {
-  const now = new Date()
-  const { data, error } = await supabase.rpc('get_admin_weekly_participants', {
-    p_week_mode: weekMode,
-  })
+export async function getAdminLatestQuizParticipants(): Promise<AdminLatestQuizParticipantsResult> {
+  const todayIST = getISTDateOffset(0)
 
-  if (!error && Array.isArray(data)) {
-    const participants: AdminWeeklyParticipant[] = data.map((row: any) => ({
-      student_id: row.student_id,
-      name: row.name || 'Student',
-      email: row.email || '',
-      quizzes_attempted: Number(row.quizzes_attempted ?? 0),
-      quiz_score: Number(row.quiz_score ?? 0),
-      bonus_score: Number(row.bonus_score ?? 0),
-      weekly_score: Number(row.weekly_score ?? 0),
-      rank: Number(row.rank ?? 1),
-      is_previous_week: Boolean(row.is_previous_week),
-    }))
-    const isPreviousWeek =
-      weekMode === 'previous' ||
-      (weekMode === 'auto' && participants.some(p => p.is_previous_week))
+  let quizRes = await supabase
+    .from('quizzes')
+    .select('id, title, is_active, scheduled_date, created_at')
+    .order('scheduled_date', { ascending: false })
+    .order('created_at', { ascending: false })
+    .limit(30)
+
+  if (quizRes.error && isMissingScheduledDateError(quizRes.error)) {
+    quizRes = await supabase
+      .from('quizzes')
+      .select('id, title, is_active, created_at')
+      .order('created_at', { ascending: false })
+      .limit(30) as any
+  }
+
+  if (quizRes.error) throw quizRes.error
+
+  const quizzes = (quizRes.data || []).map((q: any) => ({
+    id: String(q.id),
+    title: String(q.title || 'Quiz'),
+    is_active: Boolean(q.is_active),
+    scheduled_date: String(q.scheduled_date || getISTDateOffset(0, new Date(q.created_at))),
+    created_at: String(q.created_at || ''),
+    createdAtMs: q.created_at ? new Date(q.created_at).getTime() : 0,
+  }))
+
+  quizzes.sort(
+    (a, b) =>
+      b.scheduled_date.localeCompare(a.scheduled_date) ||
+      b.createdAtMs - a.createdAtMs
+  )
+
+  if (quizzes.length === 0) {
     return {
-      participants,
-      isPreviousWeek,
-      dateRangeLabel: getWeeklyParticipantsDateRangeLabel(weekMode, isPreviousWeek, now),
+      participants: [],
+      quizTitles: [],
+      quizCount: 0,
+      isResetWaiting: false,
+      activeLiveQuizTitle: '',
     }
   }
 
-  if (error) {
-    console.warn('get_admin_weekly_participants RPC fallback:', error.message)
-  }
+  const quizIds = quizzes.map(q => q.id)
 
-  const { currStartMs, prevStartMs } = getISTWeekBounds(now)
-  const sevenDaysAgoMs = now.getTime() - 7 * 24 * 60 * 60 * 1000
-  const fetchStartMs = Math.min(prevStartMs, sevenDaysAgoMs)
-  const fetchStartIso = new Date(fetchStartMs).toISOString()
-
-  const [profRes, attRes, bonusRes] = await Promise.all([
+  const [profRes, attRes] = await Promise.all([
     supabase
       .from('profiles')
       .select('id, name, email, created_at')
       .eq('role', 'student'),
     supabase
       .from('attempts')
-      .select('student_id, score, created_at')
-      .gte('created_at', fetchStartIso),
-    supabase
-      .from('bonus_points')
-      .select('student_id, points, created_at')
-      .gte('created_at', fetchStartIso),
+      .select('student_id, quiz_id, score, created_at')
+      .in('quiz_id', quizIds),
   ])
 
   if (profRes.error) throw profRes.error
@@ -452,50 +441,75 @@ export async function getAdminWeeklyParticipants(
   }
 
   const attempts = (attRes.data || []).filter(a => students.has(a.student_id))
-  const bonuses = (bonusRes.data || []).filter(b => students.has(b.student_id))
+  const quizIdsWithAttempts = new Set(attempts.map(a => String(a.quiz_id)))
 
-  const hasCurrentWeekAttempts = attempts.some(
-    a => new Date(a.created_at).getTime() >= currStartMs
+  const newestLiveQuiz = quizzes.find(
+    q => q.is_active && q.scheduled_date <= todayIST
   )
+  const newestAttemptedQuiz = quizzes.find(q => quizIdsWithAttempts.has(q.id))
 
-  let winStartMs: number
-  let winEndMs: number
-  let isPreviousWeek = false
-
-  if (weekMode === 'last_7_days') {
-    winStartMs = sevenDaysAgoMs
-    winEndMs = Number.POSITIVE_INFINITY
-  } else if (weekMode === 'current') {
-    winStartMs = currStartMs
-    winEndMs = Number.POSITIVE_INFINITY
-  } else if (weekMode === 'previous') {
-    winStartMs = prevStartMs
-    winEndMs = currStartMs
-    isPreviousWeek = true
-  } else {
-    winStartMs = hasCurrentWeekAttempts ? currStartMs : prevStartMs
-    winEndMs = hasCurrentWeekAttempts ? Number.POSITIVE_INFINITY : currStartMs
-    isPreviousWeek = !hasCurrentWeekAttempts
+  const isNewerThanLatestAttempted = (
+    liveQ: (typeof quizzes)[number],
+    attemptedQ?: (typeof quizzes)[number]
+  ) => {
+    if (!attemptedQ) return true
+    if (liveQ.scheduled_date !== attemptedQ.scheduled_date) {
+      return liveQ.scheduled_date > attemptedQ.scheduled_date
+    }
+    return liveQ.createdAtMs > attemptedQ.createdAtMs
   }
+
+  if (
+    newestLiveQuiz &&
+    !quizIdsWithAttempts.has(newestLiveQuiz.id) &&
+    isNewerThanLatestAttempted(newestLiveQuiz, newestAttemptedQuiz)
+  ) {
+    return {
+      participants: [],
+      quizTitles: [],
+      quizCount: 0,
+      isResetWaiting: true,
+      activeLiveQuizTitle: newestLiveQuiz.title,
+    }
+  }
+
+  const latest3Quizzes = quizzes
+    .filter(q => quizIdsWithAttempts.has(q.id))
+    .slice(0, 3)
+
+  if (latest3Quizzes.length === 0) {
+    return {
+      participants: [],
+      quizTitles: [],
+      quizCount: 0,
+      isResetWaiting: false,
+      activeLiveQuizTitle: '',
+    }
+  }
+
+  const targetQuizIdSet = new Set(latest3Quizzes.map(q => q.id))
+  const minQuizCreatedMs = Math.min(...latest3Quizzes.map(q => q.createdAtMs))
+  const minQuizCreatedIso = new Date(minQuizCreatedMs).toISOString()
+
+  const { data: bonusData } = await supabase
+    .from('bonus_points')
+    .select('student_id, points, created_at')
+    .gte('created_at', minQuizCreatedIso)
 
   const attemptMap = new Map<string, { count: number; score: number }>()
   for (const a of attempts) {
-    const t = new Date(a.created_at).getTime()
-    if (t >= winStartMs && t < winEndMs) {
-      const prev = attemptMap.get(a.student_id) || { count: 0, score: 0 }
-      attemptMap.set(a.student_id, {
-        count: prev.count + 1,
-        score: prev.score + Number(a.score ?? 0),
-      })
-    }
+    if (!targetQuizIdSet.has(String(a.quiz_id))) continue
+    const prev = attemptMap.get(a.student_id) || { count: 0, score: 0 }
+    attemptMap.set(a.student_id, {
+      count: prev.count + 1,
+      score: prev.score + Number(a.score ?? 0),
+    })
   }
 
   const bonusMap = new Map<string, number>()
-  for (const b of bonuses) {
-    const t = new Date(b.created_at).getTime()
-    if (t >= winStartMs && t < winEndMs) {
-      bonusMap.set(b.student_id, (bonusMap.get(b.student_id) || 0) + Number(b.points ?? 0))
-    }
+  for (const b of bonusData || []) {
+    if (!students.has(b.student_id)) continue
+    bonusMap.set(b.student_id, (bonusMap.get(b.student_id) || 0) + Number(b.points ?? 0))
   }
 
   const entries = Array.from(attemptMap.entries())
@@ -526,9 +540,9 @@ export async function getAdminWeeklyParticipants(
   let prevScore: number | null = null
   let currentRank = 0
 
-  entries.forEach((item, idx) => {
+  entries.forEach(item => {
     if (prevScore === null || item.weekly_score !== prevScore) {
-      currentRank = idx + 1
+      currentRank += 1
       prevScore = item.weekly_score
     }
     participants.push({
@@ -540,14 +554,15 @@ export async function getAdminWeeklyParticipants(
       bonus_score: item.bonus_score,
       weekly_score: item.weekly_score,
       rank: currentRank,
-      is_previous_week: isPreviousWeek,
     })
   })
 
   return {
     participants,
-    isPreviousWeek,
-    dateRangeLabel: getWeeklyParticipantsDateRangeLabel(weekMode, isPreviousWeek, now),
+    quizTitles: latest3Quizzes.map(q => q.title),
+    quizCount: latest3Quizzes.length,
+    isResetWaiting: false,
+    activeLiveQuizTitle: '',
   }
 }
 
@@ -1444,19 +1459,18 @@ export function formatWeeklyNewUsersText(bucket: WeeklyNewUsersBucket): string {
 }
 
 /**
- * Format all weekly quiz participants & their points as downloadable CSV.
+ * Format latest 3 quizzes participants & their points as downloadable CSV.
  */
 export function formatWeeklyParticipantsCsv(
   participants: AdminWeeklyParticipant[],
-  periodLabel: string,
-  dateRangeLabel: string
+  quizTitles: string[]
 ): string {
   const rows: string[][] = [
-    ['SkillFlow Weekly Quiz Participants & Points'],
-    ['Period', `${periodLabel} (${dateRangeLabel})`],
+    ['SkillFlow Latest 3 Quizzes Participants & Points'],
+    ['Quizzes Included', quizTitles.length > 0 ? quizTitles.join(' | ') : 'Latest 3 Quizzes'],
     ['Total Participants', String(participants.length)],
     [],
-    ['Rank', 'Name', 'Email', 'Quizzes Attempted', 'Quiz Points', 'Bonus Points', 'Total Weekly Points'],
+    ['Rank', 'Name', 'Email', 'Quizzes Attempted', 'Quiz Points', 'Bonus Points', 'Total Points'],
     ...participants.map(p => [
       String(p.rank),
       p.name || 'Student',
